@@ -1,0 +1,751 @@
+$type: peripheral_types
+meta:
+  description: "MCU 外设通用基类模板"
+  version: "1.0.0"
+
+# 通用DMA控制器描述片段
+_dma_controller_field: &_dma_controller_field
+  type: uint8
+  presence: always
+  configurable: true
+  default: 1
+  range: [ 1, 3 ]
+  description: "DMA控制器"
+
+# 通用 DMA 通道描述片段
+_dma_channel_field: &_dma_channel_field
+  type: uint8
+  presence: always
+  configurable: true
+  default: 1
+  range: [ 1, 7 ]
+  description: "DMA 通道号或者请求标号"
+
+# 通用中断优先级片段
+_irq_priority_field: &_irq_priority_field
+  type: uint8
+  presence: always
+  configurable: true
+  default: 5
+  range: [ 0, 15 ]
+  description: "中断抢占优先级（数值越小优先级越高）"
+
+_irq_subpriority_field: &_irq_subpriority_field
+  type: uint8
+  presence: always
+  configurable: true
+  default: 0
+  range: [ 0, 15 ]
+  description: "中断子优先级"
+
+templates:
+
+  # ============================================================================
+  # base_uart — UART/USART 通用基类模板
+  # ============================================================================
+  base_uart:
+    meta:
+      kind: uart
+      description: "UART/USART 外设通用基类"
+
+    presence: optional # UART 外设整体可选（具体 MCU 实例可改为 always）
+    configurable: true # 允许用户在 Kconfig 中开关此外设
+    default: disabled # 默认不使能，用户按需开启
+
+    # ── 外设级资源声明（硬件资源，非配置字段）────────────────────────────────
+    resources:
+      irq:
+        presence: always
+        configurable: true
+        default:
+          enabled: true
+        fields:
+          priority:
+            <<: *_irq_priority_field
+          subpriority:
+            <<: *_irq_subpriority_field
+
+      dma_tx:
+        presence: optional
+        configurable: true
+        default: disabled
+        description: "UART TX DMA 传输通道"
+        fields:
+          controller:
+            <<: *_dma_controller_field
+            configurable: false
+            default: 1
+          channel:
+            <<: *_dma_channel_field
+            configurable: false
+            default: 1
+          priority:
+            type: enum
+            presence: always
+            configurable: true
+            default: low
+            options: [ low, medium, high, very_high ]
+            description: "DMA 传输优先级"
+
+      dma_rx:
+        presence: optional
+        configurable: true
+        default: disabled
+        description: "UART RX DMA 接收通道"
+        fields:
+          controller:
+            <<: *_dma_controller_field
+            configurable: false
+            default: 1
+          channel:
+            <<: *_dma_channel_field
+            configurable: false
+            default: 1
+          priority:
+            type: enum
+            presence: always
+            configurable: true
+            default: low
+            options: [ low, medium, high, very_high ]
+            description: "DMA 传输优先级"
+
+    fields:
+
+      baud_rate:
+        type: uint32
+        presence: always
+        configurable: true
+        default: 115200
+        options: [ 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 1000000, 2000000 ]
+        unit: "bps"
+        kconfig_prompt: "UART Baud Rate"
+        kconfig_help: >
+          Select the default baud rate for this UART peripheral. The actual baud rate depends on the system clock and the hardware baud rate generator resolution.
+        description: "UART 波特率"
+
+      data_bits:
+        type: uint8
+        presence: always
+        configurable: true
+        default: 8
+        options: [ 5, 6, 7, 8, 9 ]
+        kconfig_prompt: "Data Bits"
+        description: "数据位宽度"
+
+      stop_bits:
+        type: enum
+        presence: always
+        configurable: true
+        default: "1"
+        options: [ "0.5", "1", "1.5", "2" ]
+        kconfig_prompt: "Stop Bits"
+        description: "停止位数量"
+
+      parity:
+        type: enum
+        presence: always
+        configurable: true
+        default: none
+        options: [ none, even, odd ]
+        kconfig_prompt: "Parity Mode"
+        description: "奇偶校验模式"
+
+      # ── 可选扩展特性（有些 UART 没有，子类可设 presence: absent 屏蔽）────
+      hardware_flow_control:
+        type: enum
+        presence: optional # 基类声明为可选；子类若硬件不支持，设 absent
+        configurable: true
+        default: disabled
+        options: [ disabled, rts_cts, rts_only, cts_only ]
+        kconfig_prompt: "Hardware Flow Control"
+        description: "硬件流控模式(RTS/CTS)"
+
+      fifo_mode:
+        type: bool
+        presence: optional
+        configurable: true
+        default: false
+        kconfig_prompt: "Enable FIFO Mode"
+        description: "使能硬件 FIFO 缓冲"
+
+      fifo_tx_threshold:
+        type: enum
+        presence: conditional
+        condition: "fifo_mode.default == true"
+        configurable: true
+        default: "1/2"
+        options: [ "1/8", "1/4", "1/2", "3/4", "7/8", "full" ]
+        kconfig_prompt: "TX FIFO Threshold"
+        description: "FIFO TX 触发阈值(FIFO 模式开启时有效)"
+
+      fifo_rx_threshold:
+        type: enum
+        presence: conditional
+        condition: "fifo_mode.default == true"
+        configurable: true
+        default: "1/2"
+        options: [ "1/8", "1/4", "1/2", "3/4", "7/8", "full" ]
+        kconfig_prompt: "RX FIFO Threshold"
+        description: "FIFO RX 触发阈值(FIFO 模式开启时有效)"
+
+      oversampling:
+        type: enum
+        presence: optional
+        configurable: true
+        default: "16"
+        options: [ "8", "16" ]
+        kconfig_prompt: "Oversampling Rate"
+        description: "过采样倍率（影响最高波特率和噪声容限）"
+
+      irda_mode:
+        type: bool
+        presence: optional # 只有支持 IrDA 的 MCU 子类才将此设为 always
+        configurable: true
+        default: false
+        kconfig_prompt: "Enable IrDA Mode"
+        description: "使能 IrDA 红外通信模式（与普通 UART 互斥）,需要MCU支持"
+
+      rs485_mode:
+        type: bool
+        presence: optional
+        configurable: true
+        default: false
+        kconfig_prompt: "Enable RS-485 Mode"
+        description: "使能 RS-485 半双工模式（需配合方向控制引脚）"
+
+      rs485_de_polarity:
+        type: enum
+        presence: conditional
+        condition: "rs485_mode.default == true"
+        configurable: true
+        default: high
+        options: [ high, low ]
+        kconfig_prompt: "RS-485 DE Pin Polarity"
+        description: "RS-485 方向使能引脚有效电平"
+
+      pins:
+        presence: always
+        configurable: false # 引脚在基类中不可配置（由 MCU 实例指定默认值）
+        default: null # 基类不定义默认引脚，由子类填充
+        description: "外设引脚映射（由具体 MCU 外设实例定义）"
+        fields:
+          tx:
+            type: pin
+            presence: always
+            configurable: true
+            default: null # 子类必须填充
+          rx:
+            type: pin
+            presence: always
+            configurable: true
+            default: null
+          rts:
+            type: pin
+            presence: conditional
+            condition: "hardware_flow_control.default != disabled"
+            configurable: true
+            default: null
+          cts:
+            type: pin
+            presence: conditional
+            condition: "hardware_flow_control.default != disabled"
+            configurable: true
+            default: null
+          de:
+            # RS-485 方向使能引脚
+            type: pin
+            presence: conditional
+            condition: "rs485_mode.default == true"
+            configurable: true
+            default: null
+
+  # ============================================================================
+  # base_spi — SPI 通用基类模板（精简展示，结构与 base_uart 一致）
+  # ============================================================================
+  base_spi:
+    meta:
+      kind: spi
+      description: "SPI 外设通用基类"
+
+    presence: optional
+    configurable: true
+    default: disabled
+
+    resources:
+      irq:
+        presence: always
+        configurable: true
+        default: { enabled: true }
+        fields:
+          priority:
+            <<: *_irq_priority_field
+          subpriority:
+            <<: *_irq_subpriority_field
+      dma_tx:
+        presence: optional
+        configurable: true
+        default: disabled
+        fields:
+          controller:
+            <<: *_dma_controller_field
+            configurable: false
+            default: 1
+          channel:
+            <<: *_dma_channel_field
+            configurable: false
+            default: 1
+      dma_rx:
+        presence: optional
+        configurable: true
+        default: disabled
+        fields:
+          controller:
+            <<: *_dma_controller_field
+            configurable: false
+            default: 1
+          channel:
+            <<: *_dma_channel_field
+            configurable: false
+            default: 1
+
+    fields:
+      mode:
+        type: enum
+        presence: always
+        configurable: true
+        default: master
+        options: [ master, slave ]
+        description: "SPI 主从模式"
+
+      clock_polarity:
+        type: enum
+        presence: always
+        configurable: true
+        default: low
+        options: [ low, high ]
+        description: "时钟空闲电平(CPOL)"
+
+      clock_phase:
+        type: enum
+        presence: always
+        configurable: true
+        default: first_edge
+        options: [ first_edge, second_edge ]
+        description: "数据采样边沿(CPHA)"
+
+      data_bits:
+        type: uint8
+        presence: always
+        configurable: true
+        default: 8
+        options: [ 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 ]
+        description: "数据帧位宽"
+
+      bit_order:
+        type: enum
+        presence: always
+        configurable: true
+        default: msb_first
+        options: [ msb_first, lsb_first ]
+        description: "数据传输位序"
+
+      clock_divider:
+        type: enum
+        presence: always
+        configurable: true
+        default: "8"
+        options: [ "2", "4", "8", "16", "32", "64", "128", "256" ]
+        description: "相对于 APB 时钟的分频系数（影响 SCK 频率）"
+
+      nss_mode:
+        type: enum
+        presence: always
+        configurable: true
+        default: software
+        options: [ software, hardware_output, hardware_input ]
+        description: "片选(NSS)管理方式"
+
+      pins:
+        presence: always
+        configurable: false
+        default: null
+        fields:
+          sck:
+            type: pin
+            presence: always
+            configurable: true
+            default: null
+          mosi:
+            type: pin
+            presence: always
+            configurable: true
+            default: null
+          miso:
+            type: pin
+            presence: always
+            configurable: true
+            default: null
+          nss:
+            type: pin
+            presence: optional
+            configurable: true
+            default: null
+
+  # ============================================================================
+  # base_i2c — I2C 通用基类模板
+  # ============================================================================
+  base_i2c:
+    meta:
+      kind: i2c
+      description: "I2C 外设通用基类"
+
+    presence: optional
+    configurable: true
+    default: disabled
+
+    resources:
+      irq_event:
+        presence: always
+        configurable: true
+        default: { enabled: true }
+        fields:
+          priority:
+            <<: *_irq_priority_field
+      irq_error:
+        presence: always
+        configurable: true
+        default: { enabled: true }
+        fields:
+          priority:
+            <<: *_irq_priority_field
+      dma_tx:
+        presence: optional
+        configurable: true
+        default: disabled
+        fields:
+          controller:
+            <<: *_dma_controller_field
+            configurable: false
+            default: 1
+          channel:
+            <<: *_dma_channel_field
+            configurable: false
+            default: 1
+      dma_rx:
+        presence: optional
+        configurable: true
+        default: disabled
+        fields:
+          controller:
+            <<: *_dma_controller_field
+            configurable: false
+            default: 1
+          channel:
+            <<: *_dma_channel_field
+            configurable: false
+            default: 1
+
+    fields:
+      speed_mode:
+        type: enum
+        presence: always
+        configurable: true
+        default: standard
+        options: [ standard, fast, fast_plus ]
+        description: "I2C 速率模式(100kHz / 400kHz / 1MHz)"
+
+      clock_speed:
+        type: uint32
+        presence: always
+        configurable: true
+        default: 100000
+        options: [ 10000, 100000, 400000, 1000000 ]
+        unit: "Hz"
+        description: "I2C SCL 时钟频率"
+
+      address_mode:
+        type: enum
+        presence: always
+        configurable: true
+        default: "7bit"
+        options: [ "7bit", "10bit" ]
+        description: "I2C 地址位宽"
+
+      general_call:
+        type: bool
+        presence: optional
+        configurable: true
+        default: false
+        description: "使能广播地址(0x00)响应"
+
+      no_stretch:
+        type: bool
+        presence: optional
+        configurable: true
+        default: false
+        description: "禁用时钟拉伸（从机模式）"
+
+      pins:
+        presence: always
+        configurable: false
+        default: null
+        fields:
+          scl:
+            type: pin
+            presence: always
+            configurable: true
+            default: null
+          sda:
+            type: pin
+            presence: always
+            configurable: true
+            default: null
+
+  # ============================================================================
+  # base_gpio — GPIO 通用基类模板（单个 GPIO 组/Bank）
+  # ============================================================================
+  base_gpio:
+    meta:
+      kind: gpio
+      description: "GPIO 端口/Bank 通用基类"
+
+    presence: optional
+    configurable: true
+    default: disabled
+
+    fields:
+      port_clock_enable:
+        type: bool
+        presence: always
+        configurable: false
+        default: true
+        description: "GPIO Port 时钟自动使能（与外设关联时自动处理）"
+
+  # ============================================================================
+  # base_adc — ADC 通用基类模板
+  # ============================================================================
+  base_adc:
+    meta:
+      kind: adc
+      description: "ADC 外设通用基类"
+
+    presence: optional
+    configurable: true
+    default: disabled
+
+    resources:
+      irq:
+        presence: always
+        configurable: true
+        default: { enabled: true }
+        fields:
+          priority:
+            <<: *_irq_priority_field
+      dma:
+        presence: optional
+        configurable: true
+        default: disabled
+        fields:
+          controller:
+            <<: *_dma_controller_field
+            configurable: false
+            default: 1
+          channel:
+            <<: *_dma_channel_field
+            configurable: false
+            default: 1
+
+    fields:
+      resolution:
+        type: enum
+        presence: always
+        configurable: true
+        default: "12bit"
+        options: [ "6bit", "8bit", "10bit", "12bit" ]
+        description: "ADC 采样分辨率"
+
+      conversion_mode:
+        type: enum
+        presence: always
+        configurable: true
+        default: single
+        options: [ single, continuous, scan, discontinuous ]
+        description: "ADC 转换模式"
+
+      alignment:
+        type: enum
+        presence: always
+        configurable: true
+        default: right
+        options: [ left, right ]
+        description: "数据对齐方式"
+
+      clock_prescaler:
+        type: enum
+        presence: always
+        configurable: true
+        default: "4"
+        options: [ "2", "4", "6", "8" ]
+        description: "ADC 时钟分频（相对于 APB2)"
+
+      sample_time:
+        type: enum
+        presence: always
+        configurable: true
+        default: "56cycles"
+        options: [ "3cycles", "15cycles", "28cycles", "56cycles", "84cycles", "112cycles", "144cycles", "480cycles" ]
+        description: "默认采样时间（通道未单独配置时使用此值）"
+
+  # ============================================================================
+  # base_timer — 定时器通用基类模板
+  # ============================================================================
+  base_timer:
+    meta:
+      kind: timer
+      description: "通用定时器基类（不含高级定时器专用特性）"
+      version: "1.0.0"
+
+    presence: optional
+    configurable: true
+    default: disabled
+
+    resources:
+      irq_update:
+        presence: always
+        configurable: true
+        default: { enabled: true }
+        fields:
+          priority:
+            <<: *_irq_priority_field
+
+    fields:
+      use_case:
+        type: enum
+        presence: always
+        configurable: true
+        default: timebase
+        options: [ timebase, pwm_output, input_capture, encoder, one_pulse ]
+        description: "定时器主要使用场景（影响相关从字段的可见性）"
+
+      prescaler:
+        type: uint16
+        presence: always
+        configurable: true
+        default: 0
+        range: [ 0, 65535 ]
+        description: "预分频值(TIMx_PSC 寄存器值，实际分频 = 值 + 1)"
+
+      period:
+        type: uint32
+        presence: always
+        configurable: true
+        default: 999
+        range: [ 0, 65535 ]
+        description: "自动重装载值(TIMx_ARR)"
+
+      count_mode:
+        type: enum
+        presence: always
+        configurable: true
+        default: up
+        options: [ up, down, center_aligned1, center_aligned2, center_aligned3 ]
+        description: "计数方向/对齐模式"
+
+      clock_division:
+        type: enum
+        presence: optional
+        configurable: true
+        default: "1"
+        options: [ "1", "2", "4" ]
+        description: "时钟分频（用于死区生成和滤波器采样时钟）"
+
+  # ============================================================================
+  # base_can — CAN 通用基类模板
+  # ============================================================================
+  base_can:
+    meta:
+      kind: can
+      description: "CAN 总线外设通用基类(CAN 2.0A/B)"
+
+    presence: optional
+    configurable: true
+    default: disabled
+
+    resources:
+      irq_tx:
+        presence: always
+        configurable: true
+        default: { enabled: true }
+        fields:
+          priority:
+            <<: *_irq_priority_field
+      irq_rx0:
+        presence: always
+        configurable: true
+        default: { enabled: true }
+        fields:
+          priority:
+            <<: *_irq_priority_field
+      irq_rx1:
+        presence: always
+        configurable: true
+        default: { enabled: false }
+        fields:
+          priority:
+            <<: *_irq_priority_field
+
+    fields:
+      bit_rate:
+        type: uint32
+        presence: always
+        configurable: true
+        default: 500000
+        options: [ 10000, 20000, 50000, 100000, 125000, 250000, 500000, 1000000 ]
+        unit: "bps"
+        description: "CAN 总线通信速率"
+
+      mode:
+        type: enum
+        presence: always
+        configurable: true
+        default: normal
+        options: [ normal, loopback, silent, silent_loopback ]
+        description: "CAN 工作模式"
+
+      auto_retransmit:
+        type: bool
+        presence: always
+        configurable: true
+        default: true
+        description: "自动重传使能(NART 位取反）"
+
+      receive_fifo_locked:
+        type: bool
+        presence: always
+        configurable: true
+        default: false
+        description: "FIFO 锁定模式（溢出时丢弃新帧 vs 覆盖旧帧）"
+
+      tx_fifo_priority:
+        type: enum
+        presence: always
+        configurable: true
+        default: identifier
+        options: [ identifier, request_order ]
+        description: "TX 邮箱调度优先级策略"
+
+      pins:
+        presence: always
+        configurable: false
+        default: null
+        fields:
+          tx:
+            type: pin
+            presence: always
+            configurable: true
+            default: null
+          rx:
+            type: pin
+            presence: always
+            configurable: true
+            default: null

@@ -1,0 +1,629 @@
+$type: board
+meta:
+  board_name: "MyBoard-v1"
+  description: "示例开发板：STM32F407 + GPS + 温湿度传感器 + OLED + LED + 按钮"
+  mcu_ref: "stm32f407.yaml"
+  version: "1.0.0"
+  author: "Embedded Team"
+
+devices:
+
+  gps_module:
+    $extends: "devices_types.yaml#/templates/base_uart_device"
+    meta:
+      label: "GPS Module u-blox NEO-M8N"
+      chip: "NEO-M8N"
+      driver: "drv_nmea_gps"
+      datasheet: "https://www.u-blox.com/docs/UBX-15031086"
+      description: >
+        高精度 GPS 模块，支持 GPS/GLONASS/Galileo/BeiDou 多星座， 通过 UART 输出 NMEA-0183 语句，默认 9600bps。
+
+    # 设备整体三元原则
+    presence: optional
+    configurable: true
+    default: disabled
+    kconfig_symbol: "BOARD_GPS_MODULE_ENABLE"
+    kconfig_prompt: "Enable GPS Module (NEO-M8N)"
+    kconfig_help: >
+      Enable the u-blox NEO-M8N GPS module connected to USART1. Selecting this option will automatically enable USART1. The module outputs NMEA-0183 sentences at the configured baud rate.
+
+    # ── 板级引脚资源（覆写基类 null，填充实际 MyBoard 连接）────────────────
+    resources:
+      pwr_pin:
+        # GPS 模块有电源控制引脚，节省待机功耗
+        type: pin
+        presence: optional
+        configurable: true
+        default:
+          port: C
+          number: 8
+          direction: output
+          mode: gpio
+          pull: none
+          speed: low
+          af: null
+        description: "GPS 电源使能引脚（高电平使能，PC8）"
+
+      rst_pin:
+        # NEO-M8N 有 RESET_N 引脚
+        type: pin
+        presence: optional
+        configurable: true
+        default:
+          port: C
+          number: 9
+          direction: output
+          mode: gpio
+          pull: none
+          speed: low
+          af: null
+        description: "GPS 复位引脚（低电平复位，PC9）"
+
+      irq_pin:
+        # NEO-M8N 的 TIMEPULSE（PPS）信号
+        type: pin
+        presence: optional
+        configurable: true
+        default:
+          port: C
+          number: 7
+          direction: input
+          mode: gpio
+          pull: none
+          speed: high
+          af: null
+        description: "GPS PPS（1pps 时间脉冲）引脚，可接 MCU EXTI（PC7）"
+
+    # ── 总线绑定：绑定到 STM32F4 USART1，并覆写部分外设配置 ───────────────
+    # 解析器将据此自动生成：
+    #   config BOARD_GPS_MODULE_ENABLE
+    #     select STM32F4_UART1_ENABLE    ← 自动依赖
+    bus_binding:
+      description: >
+        GPS 模块连接到 USART1（PA9=TX_MCU→RX_GPS, PA10=RX_MCU←TX_GPS）。 模块默认输出 9600bps，此处覆写 UART1 的 baud_rate 默认值。 注意：$override 只修改此设备使用时的外设默认配置， 不影响其他设备或 UART1 的全局默认配置。
+      peripheral_ref:
+        $ref: "stm32f407.yaml#/peripherals/uart1"
+        $override:
+          baud_rate:
+            # 仅覆写默认值，options 等其余属性继承 uart1 定义
+            default: 9600
+            kconfig_symbol: "BOARD_GPS_UART_BAUD_RATE"
+            kconfig_prompt: "GPS Module UART Baud Rate"
+            description: "GPS 模块 UART 波特率（NEO-M8N 默认 9600，配置后可改为 115200）"
+          hardware_flow_control:
+            default: disabled # GPS 模块不使用硬件流控
+            presence: optional # 维持可选但强制默认 disabled
+          data_bits:
+            default: 8
+          parity:
+            default: none
+          stop_bits:
+            default: "1"
+
+    # ── 设备自有配置字段（继承 + 覆写 + 新增）────────────────────────────
+    fields:
+
+      # 继承自 base_uart_device，覆写默认值
+      rx_buffer_size:
+        type: uint16
+        presence: always
+        configurable: true
+        default: 512 # GPS NMEA 语句较长，增大缓冲区
+        range: [ 256, 4096 ]
+        unit: "bytes"
+        kconfig_symbol: "BOARD_GPS_RX_BUFFER_SIZE"
+        kconfig_prompt: "GPS RX Buffer Size"
+        description: "GPS UART 接收环形缓冲区大小（NMEA 最长句子约 82 字节）"
+
+      tx_buffer_size:
+        type: uint16
+        presence: always
+        configurable: true
+        default: 128 # 向 GPS 发送 UBX 配置指令，不需要太大
+        range: [ 64, 1024 ]
+        unit: "bytes"
+        kconfig_symbol: "BOARD_GPS_TX_BUFFER_SIZE"
+
+      line_ending:
+        type: enum
+        presence: always
+        configurable: false # NMEA-0183 固定使用 CRLF，不允许修改
+        default: crlf
+        options: [ crlf ]
+        description: "NMEA-0183 协议固定使用 CRLF 行结束符"
+
+      frame_timeout_ms:
+        type: uint16
+        presence: always
+        configurable: true
+        default: 50 # GPS 语句间隔通常 < 1s，50ms 超时合理
+        range: [ 10, 500 ]
+        unit: "ms"
+        kconfig_symbol: "BOARD_GPS_FRAME_TIMEOUT_MS"
+
+      data_ready_mode:
+        type: enum
+        presence: always
+        configurable: true
+        default: interrupt # GPS 使用中断接收（优于轮询）
+        options: [ polling, interrupt ]
+        kconfig_symbol: "BOARD_GPS_DATA_READY_MODE"
+        kconfig_prompt: "GPS Data Reception Mode"
+        description: "GPS 数据接收模式（推荐 interrupt，避免 CPU 空转）"
+
+      driver_label:
+        type: string
+        presence: always
+        configurable: false
+        default: "drv_nmea_gps"
+        description: "GPS 驱动标识，Kconfig 自动 select DRV_NMEA_GPS"
+
+      # ── GPS 设备专有字段（NEO-M8N 特定配置）────────────────────────────
+      constellation:
+        type: enum
+        presence: optional
+        configurable: true
+        default: gps_glonass
+        options: [ gps_only, gps_glonass, gps_galileo, gps_beidou, all ]
+        kconfig_symbol: "BOARD_GPS_CONSTELLATION"
+        kconfig_prompt: "GPS Constellation Selection"
+        description: "卫星星座选择（通过 UBX-CFG-GNSS 配置）"
+
+      output_rate_hz:
+        type: uint8
+        presence: always
+        configurable: true
+        default: 1
+        options: [ 1, 2, 5, 10 ]
+        unit: "Hz"
+        kconfig_symbol: "BOARD_GPS_OUTPUT_RATE_HZ"
+        kconfig_prompt: "GPS NMEA Output Rate"
+        description: "NMEA 语句输出频率（影响 UART 带宽需求）"
+
+      nmea_messages:
+        type: enum
+        presence: always
+        configurable: true
+        default: gga_rmc
+        options: [ gga_only, rmc_only, gga_rmc, gga_rmc_gsa_gsv, all ]
+        kconfig_symbol: "BOARD_GPS_NMEA_MESSAGES"
+        kconfig_prompt: "Enabled NMEA Sentence Types"
+        description: "使能的 NMEA 语句类型（减少不需要的语句可降低 CPU 解析负担）"
+
+      enable_ubx_protocol:
+        type: bool
+        presence: optional
+        configurable: true
+        default: false
+        kconfig_symbol: "BOARD_GPS_UBX_PROTOCOL_ENABLE"
+        kconfig_prompt: "Enable u-blox UBX Binary Protocol"
+        description: "使能 u-blox UBX 二进制协议（用于高级配置和原始数据获取）"
+
+      cold_start_time_s:
+        type: uint16
+        presence: always
+        configurable: false # 由芯片特性决定，不可配置
+        default: 26
+        unit: "s"
+        description: "冷启动首次定位时间（TTFF，NEO-M8N 典型值）"
+
+      hot_start_time_s:
+        type: uint16
+        presence: always
+        configurable: false
+        default: 1
+        unit: "s"
+        description: "热启动首次定位时间（NEO-M8N 典型值）"
+
+      pps_output_enable:
+        type: bool
+        presence: optional
+        configurable: true
+        default: true
+        kconfig_symbol: "BOARD_GPS_PPS_ENABLE"
+        kconfig_prompt: "Enable GPS PPS Signal (PC7)"
+        description: "使能 GPS 1PPS 时间脉冲输出（接 MCU PC7 用于精确授时）"
+
+      pps_pulse_width_ms:
+        type: uint16
+        presence: conditional
+        condition: "pps_output_enable.default == true"
+        configurable: true
+        default: 100
+        range: [ 1, 999 ]
+        unit: "ms"
+        kconfig_symbol: "BOARD_GPS_PPS_PULSE_WIDTH_MS"
+        description: "PPS 脉冲宽度（默认 100ms）"
+
+  # ============================================================================
+  # bme280_sensor — 温湿度气压传感器（Bosch BME280）
+  # 使用 I2C1，从机地址 0x76（SDO 引脚接 GND）
+  # ============================================================================
+  bme280_sensor:
+    $extends: "devices_types.yaml#/templates/base_i2c_device"
+    meta:
+      label: "Environmental Sensor Bosch BME280"
+      chip: "BME280"
+      driver: "drv_bme280"
+      description: "温度/湿度/气压三合一传感器，I2C 接口"
+
+    presence: optional
+    configurable: true
+    default: disabled
+    kconfig_symbol: "BOARD_BME280_ENABLE"
+    kconfig_prompt: "Enable BME280 Environmental Sensor"
+    kconfig_help: >
+      Enable the Bosch BME280 temperature/humidity/pressure sensor connected to I2C1. Selecting this option will automatically enable I2C1.
+
+    resources:
+      pwr_pin:
+        presence: absent # BME280 常供电，无电源控制引脚
+      rst_pin:
+        presence: absent # BME280 无硬件复位引脚
+      irq_pin:
+        presence: absent # BME280 轮询模式，无中断引脚
+
+    # 绑定 I2C1，覆写为 400kHz 快速模式（BME280 支持 400kHz）
+    bus_binding:
+      peripheral_ref:
+        $ref: "stm32f407.yaml#/peripherals/i2c1"
+        $override:
+          clock_speed:
+            default: 400000 # 覆写为 400kHz Fast Mode
+          speed_mode:
+            default: fast
+      description: "BME280 连接到 I2C1（PB6=SCL, PB7=SDA），400kHz Fast Mode"
+
+    fields:
+      device_address:
+        type: hex
+        presence: always
+        configurable: true
+        default: 0x76 # SDO → GND 时地址为 0x76，SDO → VCC 时为 0x77
+        options: [ 0x76, 0x77 ]
+        kconfig_symbol: "BOARD_BME280_I2C_ADDR"
+        kconfig_prompt: "BME280 I2C Address"
+        description: "I2C 从机地址（0x76: SDO=GND, 0x77: SDO=VCC）"
+
+      register_address_size:
+        type: enum
+        presence: always
+        configurable: false
+        default: "8bit" # BME280 寄存器地址固定 8 位
+        options: [ "8bit" ]
+
+      # BME280 专有字段
+      oversampling_temperature:
+        type: enum
+        presence: always
+        configurable: true
+        default: x2
+        options: [ skip, x1, x2, x4, x8, x16 ]
+        kconfig_symbol: "BOARD_BME280_OSRS_T"
+        kconfig_prompt: "Temperature Oversampling"
+        description: "温度过采样倍率（skip=不采集）"
+
+      oversampling_humidity:
+        type: enum
+        presence: always
+        configurable: true
+        default: x1
+        options: [ skip, x1, x2, x4, x8, x16 ]
+        kconfig_symbol: "BOARD_BME280_OSRS_H"
+        kconfig_prompt: "Humidity Oversampling"
+
+      oversampling_pressure:
+        type: enum
+        presence: always
+        configurable: true
+        default: x4
+        options: [ skip, x1, x2, x4, x8, x16 ]
+        kconfig_symbol: "BOARD_BME280_OSRS_P"
+        kconfig_prompt: "Pressure Oversampling"
+
+      power_mode:
+        type: enum
+        presence: always
+        configurable: true
+        default: normal
+        options: [ sleep, forced, normal ]
+        kconfig_symbol: "BOARD_BME280_POWER_MODE"
+        kconfig_prompt: "BME280 Power Mode"
+        description: "正常模式：连续测量；强制模式：单次测量后休眠"
+
+      standby_time_ms:
+        type: enum
+        presence: conditional
+        condition: "power_mode.default == normal"
+        configurable: true
+        default: "500"
+        options: [ "0.5", "10", "20", "62.5", "125", "250", "500", "1000" ]
+        unit: "ms"
+        kconfig_symbol: "BOARD_BME280_STANDBY_MS"
+        description: "正常模式下两次测量之间的待机时间"
+
+      iir_filter:
+        type: enum
+        presence: always
+        configurable: true
+        default: x4
+        options: [ off, x2, x4, x8, x16 ]
+        kconfig_symbol: "BOARD_BME280_IIR_FILTER"
+        kconfig_prompt: "IIR Filter Coefficient"
+        description: "内部 IIR 滤波器系数（减少气压噪声）"
+
+  # ============================================================================
+  # oled_display — 0.96" OLED 显示屏（SSD1306）
+  # 使用 SPI1，CS 引脚 PC12，DC 引脚 PC11
+  # ============================================================================
+  oled_display:
+    $extends: "devices_types.yaml#/templates/base_spi_device"
+    meta:
+      label: "0.96in OLED Display SSD1306"
+      chip: "SSD1306"
+      driver: "drv_ssd1306"
+      description: "128x64 单色 OLED，SSD1306 控制器，SPI 接口"
+
+    presence: optional
+    configurable: true
+    default: disabled
+    kconfig_symbol: "BOARD_OLED_ENABLE"
+    kconfig_prompt: "Enable 0.96\" OLED Display (SSD1306)"
+
+    resources:
+      cs_pin:
+        type: pin
+        presence: always
+        configurable: true
+        default:
+          port: C
+          number: 12
+          direction: output
+          mode: gpio
+          pull: none
+          speed: high
+          af: null
+        description: "OLED 片选引脚（低电平有效，PC12）"
+
+      rst_pin:
+        type: pin
+        presence: always # SSD1306 有 RST 引脚（覆写基类 optional）
+        configurable: true
+        default:
+          port: C
+          number: 10
+          direction: output
+          mode: gpio
+          pull: none
+          speed: low
+          af: null
+        description: "OLED 复位引脚（低电平复位，PC10）"
+
+      dc_pin:
+        # SSD1306 特有：Data/Command 选择引脚
+        type: pin
+        presence: always
+        configurable: true
+        default:
+          port: C
+          number: 11
+          direction: output
+          mode: gpio
+          pull: none
+          speed: high
+          af: null
+        description: "OLED D/C 引脚（高=数据，低=命令，PC11）"
+
+      pwr_pin:
+        presence: absent # 本板 OLED 常供电
+
+      irq_pin:
+        presence: absent # OLED 无中断输出
+
+    bus_binding:
+      peripheral_ref:
+        $ref: "stm32f407.yaml#/peripherals/spi1"
+        $override:
+          clock_polarity:
+            default: low # SSD1306 SPI Mode 0（CPOL=0, CPHA=0）
+          clock_phase:
+            default: first_edge
+          data_bits:
+            default: 8
+          clock_divider:
+            default: "4" # APB2@84MHz / 4 = 21MHz（SSD1306 最高 10MHz，实际需 /8）
+            # 注意：实际应设为 /16（约 5.25MHz），此处为示例展示 override 机制
+      description: "OLED 连接到 SPI1，最高 10MHz"
+
+    fields:
+      cs_polarity:
+        type: enum
+        presence: always
+        configurable: false
+        default: active_low
+        options: [ active_low ]
+
+      max_clock_hz:
+        type: uint32
+        presence: always
+        configurable: false
+        default: 10000000 # SSD1306 最高 SPI 时钟 10MHz
+        unit: "Hz"
+
+      # SSD1306 专有字段
+      resolution:
+        type: enum
+        presence: always
+        configurable: false
+        default: 128x64
+        options: [ 128x32, 128x64 ]
+        description: "OLED 分辨率（本板为 128x64）"
+
+      contrast:
+        type: uint8
+        presence: always
+        configurable: true
+        default: 0x7f
+        range: [ 0x0, 0xff ]
+        kconfig_symbol: "BOARD_OLED_CONTRAST"
+        kconfig_prompt: "OLED Contrast Level (0x00-0xFF)"
+
+      rotation:
+        type: enum
+        presence: always
+        configurable: true
+        default: "0"
+        options: [ "0", "180" ]
+        kconfig_symbol: "BOARD_OLED_ROTATION"
+        kconfig_prompt: "OLED Display Rotation"
+        description: "显示旋转角度（0° 或 180°，通过 SEG/COM 映射实现）"
+
+  # ============================================================================
+  # user_led — 用户 LED（纯 GPIO）
+  # ============================================================================
+  user_led:
+    $extends: "devices_types.yaml#/templates/base_gpio_device"
+    meta:
+      label: "User LED (Green)"
+      driver: "drv_gpio_led"
+      description: "板载用户绿色 LED，低电平点亮"
+
+    presence: optional
+    configurable: true
+    default: enabled # LED 默认使能（方便调试）
+    kconfig_symbol: "BOARD_USER_LED_ENABLE"
+    kconfig_prompt: "Enable User LED"
+
+    bus_binding: null # 纯 GPIO 设备，无总线绑定
+
+    resources:
+      gpio_pin:
+        type: pin
+        presence: always
+        configurable: true
+        default:
+          port: E
+          number: 5
+          direction: output
+          mode: gpio
+          pull: none
+          speed: low
+          af: null
+        description: "LED 控制引脚（PE5，低电平点亮）"
+
+    fields:
+      active_level:
+        type: enum
+        presence: always
+        configurable: false # 电路决定，不允许软件修改
+        default: low # 低电平点亮（上拉到 VCC）
+        options: [ low ]
+        description: "LED 有效电平（电路固定低电平点亮）"
+
+      initial_state:
+        type: enum
+        presence: always
+        configurable: true
+        default: inactive # 上电后 LED 默认熄灭
+        options: [ active, inactive ]
+        kconfig_symbol: "BOARD_USER_LED_INIT_STATE"
+        kconfig_prompt: "User LED Initial State"
+
+      blink_support:
+        type: bool
+        presence: optional
+        configurable: true
+        default: false
+        kconfig_symbol: "BOARD_USER_LED_BLINK_ENABLE"
+        kconfig_prompt: "Enable LED Software Blink"
+        description: "使能软件定时器控制的 LED 闪烁功能"
+
+      blink_period_ms:
+        type: uint16
+        presence: conditional
+        condition: "blink_support.default == true"
+        configurable: true
+        default: 500
+        range: [ 50, 10000 ]
+        unit: "ms"
+        kconfig_symbol: "BOARD_USER_LED_BLINK_PERIOD_MS"
+        kconfig_prompt: "LED Blink Period"
+
+  # ============================================================================
+  # user_button — 用户按钮（纯 GPIO，带中断）
+  # ============================================================================
+  user_button:
+    $extends: "devices_types.yaml#/templates/base_gpio_device"
+    meta:
+      label: "User Button (BOOT/USER)"
+      driver: "drv_gpio_button"
+      description: "板载用户按钮，低电平触发，支持 EXTI 中断"
+
+    presence: optional
+    configurable: true
+    default: enabled
+    kconfig_symbol: "BOARD_USER_BUTTON_ENABLE"
+    kconfig_prompt: "Enable User Button"
+
+    bus_binding: null
+
+    resources:
+      gpio_pin:
+        type: pin
+        presence: always
+        configurable: true
+        default:
+          port: A
+          number: 0
+          direction: input
+          mode: gpio
+          pull: up # 内部上拉，按下接 GND
+          speed: high
+          af: null
+        description: "按钮检测引脚（PA0，低电平触发）"
+
+    fields:
+      active_level:
+        type: enum
+        presence: always
+        configurable: false
+        default: low
+        options: [ low ]
+
+      initial_state:
+        type: enum
+        presence: always
+        configurable: false
+        default: inactive
+        options: [ inactive ]
+
+      debounce_ms:
+        type: uint8
+        presence: always
+        configurable: true
+        default: 20
+        range: [ 5, 200 ]
+        unit: "ms"
+        kconfig_symbol: "BOARD_USER_BUTTON_DEBOUNCE_MS"
+        kconfig_prompt: "Button Debounce Time"
+        description: "软件去抖动时间"
+
+      trigger_mode:
+        type: enum
+        presence: always
+        configurable: true
+        default: falling_edge
+        options: [ falling_edge, rising_edge, both_edges ]
+        kconfig_symbol: "BOARD_USER_BUTTON_TRIGGER_MODE"
+        kconfig_prompt: "Button Trigger Mode"
+
+      long_press_ms:
+        type: uint16
+        presence: optional
+        configurable: true
+        default: 1000
+        range: [ 200, 10000 ]
+        unit: "ms"
+        kconfig_symbol: "BOARD_USER_BUTTON_LONG_PRESS_MS"
+        kconfig_prompt: "Long Press Threshold"
+        description: "长按检测阈值（0 = 禁用长按检测）"

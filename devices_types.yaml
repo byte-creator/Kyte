@@ -1,0 +1,342 @@
+$type: board_device_types
+meta:
+  description: "板上外部设备通用基类模板，包含各类总线设备的抽象定义"
+  version: "1.0.0"
+
+# 通用电源控制引脚
+_pwr_pin_field: &_pwr_pin_field
+  type: pin
+  presence: optional
+  configurable: true
+  default: null
+  description: "设备电源控制引脚(高电平使能,null 表示常供电）"
+
+# 通用复位引脚
+_rst_pin_field: &_rst_pin_field
+  type: pin
+  presence: optional
+  configurable: true
+  default: null
+  description: "设备硬件复位引脚(低电平复位,null 表示无硬件复位）"
+
+# 通用中断引脚
+_irq_pin_field: &_irq_pin_field
+  type: pin
+  presence: optional
+  configurable: true
+  default: null
+  description: "设备中断输出引脚（连接到 MCU GPIO,null 表示轮询模式）"
+
+templates:
+
+  base_board_device:
+    meta:
+      kind: board_device
+      description: "板上设备根基类，定义所有板上设备的公共结构"
+
+    presence: optional # 板上设备均为可选
+    configurable: true # 允许在 Kconfig 中开关
+    default: disabled # 默认不使能
+
+    # ── 通用板级引脚资源（所有板上设备共有）─────────────────────────────────
+    resources:
+      pwr_pin:
+        <<: *_pwr_pin_field
+      rst_pin:
+        <<: *_rst_pin_field
+      irq_pin:
+        <<: *_irq_pin_field
+
+    # ── 总线绑定（抽象占位，具体设备实例必须填充）───────────────────────────
+    # bus_binding 是连接"板上设备"与"MCU 外设实例"的核心桥梁
+    bus_binding:
+      peripheral_ref:
+        $ref: null # 占位，指向具体 MCU 外设实例，由子类填充,实例中替换为实际路径
+        $override: {} # 可选：覆写外设配置
+      description: >
+        声明此设备所使用的 MCU 外设实例。Python 解析器将据此 自动生成 Kconfig 依赖（select <PERIPHERAL_ENABLE>）。
+
+    # ── 通用设备配置字段 ──────────────────────────────────────────────────────
+    fields:
+      data_ready_mode:
+        type: enum
+        presence: always
+        configurable: true
+        default: polling
+        options: [ polling, interrupt, dma ]
+        description: "数据就绪通知方式（轮询/中断/DMA）"
+
+      driver_label:
+        type: string
+        presence: always
+        configurable: false # 驱动标识由 YAML 配置，不允许用户改
+        default: null # 由具体设备实例填充
+        description: "对应的驱动模块名称，用于 Kconfig select"
+
+  # ============================================================================
+  # base_uart_device — UART 总线设备基类
+  # 适用于：GPS 模块、蓝牙模块、WiFi 模块、串口传感器等
+  # ============================================================================
+  base_uart_device:
+    $extends: "#/templates/base_board_device"
+    meta:
+      kind: uart_device
+      bus_type: uart
+      description: "UART 总线设备基类"
+
+    # bus_binding 覆写：声明使用 UART 总线
+    bus_binding:
+      peripheral_ref:
+        $ref: null # 实例中填充：$ref 指向具体 UARTx 外设
+        $override:
+          # 允许覆写的外设配置项
+          baud_rate: {}
+          data_bits: {}
+          stop_bits: {}
+          parity: {}
+          hardware_flow_control: {}
+      description: "指向 MCU UARTx 外设实例"
+
+    # UART 设备专用字段（补充根基类字段）
+    fields:
+      # 继承 base_board_device 的 data_ready_mode、driver_label
+      # 新增 UART 设备特有字段：
+
+      rx_buffer_size:
+        type: uint16
+        presence: always
+        configurable: true
+        default: 256
+        range: [ 64, 4096 ]
+        unit: "bytes"
+        kconfig_prompt: "RX Ring Buffer Size"
+        description: "UART 接收环形缓冲区大小"
+
+      tx_buffer_size:
+        type: uint16
+        presence: always
+        configurable: true
+        default: 256
+        range: [ 64, 4096 ]
+        unit: "bytes"
+        kconfig_prompt: "TX Ring Buffer Size"
+        description: "UART 发送环形缓冲区大小"
+
+      line_ending:
+        type: enum
+        presence: optional
+        configurable: true
+        default: crlf
+        options: [ cr, lf, crlf, none ]
+        description: "行结束符（用于帧解析）"
+
+      frame_timeout_ms:
+        type: uint16
+        presence: optional
+        configurable: true
+        default: 10
+        range: [ 1, 1000 ]
+        unit: "ms"
+        description: "帧接收超时时间（超时后触发帧完成回调）"
+
+  # ============================================================================
+  # base_spi_device — SPI 总线设备基类
+  # 适用于：Flash、LCD 驱动、传感器（IMU 等）、ADC 芯片等
+  # ============================================================================
+  base_spi_device:
+    $extends: "#/templates/base_board_device"
+    meta:
+      kind: spi_device
+      bus_type: spi
+      description: "SPI 总线设备基类"
+
+    # 新增 SPI 设备特有资源
+    resources:
+      cs_pin:
+        # 片选引脚（SPI 设备必有）
+        type: pin
+        presence: always
+        configurable: true
+        default: null
+        description: "SPI 片选引脚（低电平有效）"
+
+    bus_binding:
+      peripheral_ref:
+        $ref: null
+        $override:
+          clock_polarity: {}
+          clock_phase: {}
+          clock_divider: {}
+      description: "指向 MCU SPIx 外设实例"
+
+    fields:
+      cs_polarity:
+        type: enum
+        presence: always
+        configurable: true
+        default: active_low
+        options: [ active_low, active_high ]
+        description: "片选有效电平"
+
+      cs_setup_time_ns:
+        type: uint16
+        presence: optional
+        configurable: true
+        default: 10
+        range: [ 0, 1000 ]
+        unit: "ns"
+        description: "片选建立时间（CS 拉低到 SCK 第一个边沿）"
+
+      cs_hold_time_ns:
+        type: uint16
+        presence: optional
+        configurable: true
+        default: 10
+        range: [ 0, 1000 ]
+        unit: "ns"
+        description: "片选保持时间（最后一个 SCK 边沿到 CS 拉高）"
+
+      max_clock_hz:
+        type: uint32
+        presence: always
+        configurable: false # 由芯片 datasheet 决定，不允许用户超频
+        default: null # 由具体设备实例填充
+        unit: "Hz"
+        description: "设备支持的最大 SPI 时钟频率（由芯片 datasheet 确定）"
+
+  # ============================================================================
+  # base_i2c_device — I2C 总线设备基类
+  # 适用于：温湿度传感器、气压传感器、OLED 显示、IMU、EEPROM 等
+  # ============================================================================
+  base_i2c_device:
+    $extends: "#/templates/base_board_device"
+    meta:
+      kind: i2c_device
+      bus_type: i2c
+      description: "I2C 总线设备基类"
+
+    bus_binding:
+      peripheral_ref:
+        $ref: null
+        $override:
+          clock_speed: {}
+          speed_mode: {}
+      description: "指向 MCU I2Cx 外设实例"
+
+    fields:
+      device_address:
+        type: hex
+        presence: always
+        configurable: true
+        default: 0x0 # 具体设备实例必须覆写为实际地址
+        range: [ 0x0, 0x7f ] # 7-bit 地址空间
+        kconfig_prompt: "I2C Device Address (7-bit)"
+        description: "设备 I2C 从机地址（7位，不含读写位）"
+
+      address_pins_config:
+        type: hex
+        presence: optional
+        configurable: true
+        default: 0x0
+        range: [0x0, 0xff]
+        description: "地址引脚配置值（适用于地址可配置的设备，如 ADDR 引脚接 VCC/GND）"
+
+      register_address_size:
+        type: enum
+        presence: always
+        configurable: true
+        default: "8bit"
+        options: [ "8bit", "16bit" ]
+        description: "寄存器地址位宽"
+
+  # ============================================================================
+  # base_gpio_device — 纯 GPIO 设备基类
+  # 适用于：LED、按钮、继电器、蜂鸣器等简单设备
+  # ============================================================================
+  base_gpio_device:
+    $extends: "#/templates/base_board_device"
+    meta:
+      kind: gpio_device
+      bus_type: gpio
+      description: "纯 GPIO 设备基类（无总线协议，直接操作 GPIO）"
+
+    # GPIO 设备没有总线绑定，直接声明 GPIO 引脚
+    bus_binding: null
+
+    resources:
+      gpio_pin:
+        type: pin
+        presence: always
+        configurable: true
+        default: null
+        description: "设备控制/检测 GPIO 引脚"
+
+    fields:
+      active_level:
+        type: enum
+        presence: always
+        configurable: true
+        default: high
+        options: [ high, low ]
+        description: "设备有效电平（如 LED 低电平点亮则选 low）"
+
+      initial_state:
+        type: enum
+        presence: always
+        configurable: true
+        default: inactive
+        options: [ active, inactive ]
+        description: "上电后设备初始状态"
+
+  # ============================================================================
+  # base_adc_device — ADC 采样设备基类
+  # 适用于：电池电压监测、光敏电阻、热敏电阻、电位器等
+  # ============================================================================
+  base_adc_device:
+    $extends: "#/templates/base_board_device"
+    meta:
+      kind: adc_device
+      bus_type: adc
+      description: "ADC 采样设备基类"
+
+    bus_binding:
+      peripheral_ref:
+        $ref: null
+        $override:
+          sample_time: {}
+          resolution: {}
+      description: "指向 MCU ADCx 外设实例"
+
+    resources:
+      analog_pin:
+        type: pin
+        presence: always
+        configurable: true
+        default: null
+        description: "ADC 采样模拟输入引脚"
+
+    fields:
+      adc_channel:
+        type: uint8
+        presence: always
+        configurable: true
+        default: 0
+        range: [ 0, 18 ]
+        description: "ADC 通道号（需与 analog_pin 对应）"
+
+      voltage_reference_mv:
+        type: uint16
+        presence: always
+        configurable: true
+        default: 3300
+        range: [ 1800, 5000 ]
+        unit: "mV"
+        description: "ADC 参考电压（影响原始值到实际电压的换算）"
+
+      oversampling_ratio:
+        type: enum
+        presence: optional
+        configurable: true
+        default: "1"
+        options: [ "1", "2", "4", "8", "16", "32", "64", "128", "256" ]
+        description: "软件过采样倍率（1 = 不过采样）"

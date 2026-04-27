@@ -1,0 +1,676 @@
+$type: mcu_peripherals
+meta:
+  description: "STM32F4 系列外设实例配置"
+  mcu_family: "STM32F4"
+  mcu_model: "STM32F407VGT6"
+  core: "Cortex-M4F"
+  max_freq_mhz: 168
+  version: "1.0.0"
+
+_f4_pin_output: &_f4_pin_base_out
+  direction: output
+  mode: alternate
+  pull: none
+  speed: high # STM32F4 GPIO 速率：low/medium/high/very_high
+
+_f4_pin_input: &_f4_pin_base_in
+  direction: input
+  mode: alternate
+  pull: none
+  speed: high
+
+# STM32F4 UART1 默认引脚组合（最常用映射 PA9/PA10）
+_uart1_default_pins: &_uart1_default_pins
+  tx:
+    port: A
+    number: 9
+    af: GPIO_AF7_USART1
+    <<: *_f4_pin_base_out
+  rx:
+    port: A
+    number: 10
+    af: GPIO_AF7_USART1
+    <<: *_f4_pin_base_in
+  rts:
+    port: A
+    number: 12
+    af: GPIO_AF7_USART1
+    <<: *_f4_pin_base_out
+  cts:
+    port: A
+    number: 11
+    af: GPIO_AF7_USART1
+    <<: *_f4_pin_base_in
+
+# STM32F4 UART2 默认引脚（PA2/PA3）
+_uart2_default_pins: &_uart2_default_pins
+  tx:
+    port: A
+    number: 2
+    af: GPIO_AF7_USART2
+    <<: *_f4_pin_base_out
+  rx:
+    port: A
+    number: 3
+    af: GPIO_AF7_USART2
+    <<: *_f4_pin_base_in
+
+# STM32F4 SPI1 默认引脚（PA5/PA6/PA7）
+_spi1_default_pins: &_spi1_default_pins
+  sck:
+    port: A
+    number: 5
+    af: GPIO_AF5_SPI1
+    <<: *_f4_pin_base_out
+  mosi:
+    port: A
+    number: 7
+    af: GPIO_AF5_SPI1
+    <<: *_f4_pin_base_out
+  miso:
+    port: A
+    number: 6
+    af: GPIO_AF5_SPI1
+    <<: *_f4_pin_base_in
+
+# STM32F4 I2C1 默认引脚（PB6/PB7）
+_i2c1_default_pins: &_i2c1_default_pins
+  scl:
+    port: B
+    number: 6
+    af: GPIO_AF4_I2C1
+    direction: output
+    mode: alternate_open_drain # I2C 必须开漏
+    pull: up
+    speed: high
+  sda:
+    port: B
+    number: 7
+    af: GPIO_AF4_I2C1
+    direction: output
+    mode: alternate_open_drain
+    pull: up
+    speed: high
+
+peripherals:
+
+  # ============================================================================
+  # uart1 — STM32F4 USART1 实例
+  # 挂载总线：APB2（最高 84 MHz）
+  # 支持：硬件流控、FIFO（STM32F4 无 FIFO，屏蔽基类该字段）、DMA
+  # ============================================================================
+  uart1:
+    $extends: "peripheral_types.yaml#/templates/base_uart"
+    meta:
+      instance: USART1
+      bus: APB2
+      max_baud_at_168mhz: 10500000
+      description: "STM32F4 USART1，挂载 APB2，支持硬件流控和 DMA"
+
+    # 外设整体三元原则（覆盖基类 optional）
+    presence: optional
+    configurable: true
+    default: disabled
+    kconfig_symbol: "STM32F4_UART1_ENABLE"
+    kconfig_prompt: "Enable USART1"
+
+    # ── 资源配置（继承基类结构，覆写 STM32F4 特定值）────────────────────────
+    resources:
+      irq:
+        presence: always
+        configurable: true
+        default:
+          enabled: true
+          vector: USART1_IRQn # STM32F4 CMSIS 中断向量名
+        fields:
+          priority:
+            type: uint8
+            presence: always
+            configurable: true
+            default: 5
+            range: [ 0, 15 ]
+          subpriority:
+            type: uint8
+            presence: always
+            configurable: true
+            default: 0
+            range: [ 0, 15 ]
+
+      dma_tx:
+        presence: optional
+        configurable: true
+        default: disabled
+        description: "USART1 TX → DMA2 Stream7 Channel4"
+        fields:
+          controller:
+            type: uint8
+            default: 2
+            presence: always
+            configurable: false
+            description: "DMA控制器编号"
+          stream:
+            type: uint8
+            presence: always
+            configurable: false
+            default: 7
+            description: "DMA2 Stream 编号（固定）"
+          channel:
+            type: uint8
+            presence: always
+            configurable: false
+            default: 4
+            description: "DMA Channel 编号（固定）"
+          priority:
+            type: enum
+            presence: always
+            configurable: true
+            default: medium
+            options: [ low, medium, high, very_high ]
+
+      dma_rx:
+        presence: optional
+        configurable: true
+        default: disabled
+        description: "USART1 RX → DMA2 Stream2 Channel4（或 Stream5 Channel4）"
+        fields:
+          controller:
+            type: uint8
+            default: 2
+            presence: always
+            configurable: false
+            description: "DMA控制器编号"
+          stream:
+            type: uint8
+            presence: always
+            configurable: true
+            default: 2
+            options: [ 2, 5 ] # STM32F4 USART1 RX 有两个可选 Stream
+            description: "DMA2 Stream 编号（可选2或5）"
+          channel:
+            type: uint8
+            presence: always
+            configurable: false
+            default: 4
+          priority:
+            type: enum
+            presence: always
+            configurable: true
+            default: medium
+            options: [ low, medium, high, very_high ]
+
+    # ── 配置字段（覆写基类字段 + 新增 STM32F4 特有字段）────────────────────
+    fields:
+
+      # ── 覆写基类字段：收窄选项或修改默认值 ──────────────────────────────
+      baud_rate:
+        type: uint32
+        presence: always
+        configurable: true
+        default: 115200
+        options_add: [ 4000000 ]
+        unit: "bps"
+        kconfig_symbol: "STM32F4_UART1_BAUD_RATE"
+        kconfig_prompt: "USART1 Baud Rate"
+        description: "USART1 波特率（APB2@84MHz 时精度更高）"
+
+      data_bits:
+        type: uint8
+        presence: always
+        configurable: true
+        default: 8
+        options: [ 8, 9 ] # STM32F4 USART 仅支持 8/9 位（不支持 5/6/7）
+        kconfig_symbol: "STM32F4_UART1_DATA_BITS"
+        description: "STM32F4 USART1 数据位（仅支持 8 或 9 位）"
+
+      stop_bits:
+        type: enum
+        presence: always
+        configurable: true
+        default: "1"
+        options: [ "0.5", "1", "1.5", "2" ]
+        kconfig_symbol: "STM32F4_UART1_STOP_BITS"
+
+      parity:
+        type: enum
+        presence: always
+        configurable: true
+        default: none
+        options: [ none, even, odd ]
+        kconfig_symbol: "STM32F4_UART1_PARITY"
+
+      # ── 覆写基类可选字段：STM32F4 USART1 支持硬件流控 ───────────────────
+      hardware_flow_control:
+        type: enum
+        presence: optional # STM32F4 USART1 有 RTS/CTS，保留 optional
+        configurable: true
+        default: disabled
+        options: [ disabled, rts_cts, rts_only, cts_only ]
+        kconfig_symbol: "STM32F4_UART1_HW_FLOW_CTRL"
+        kconfig_prompt: "USART1 Hardware Flow Control"
+        description: "USART1 硬件流控（PA12=RTS, PA11=CTS）"
+
+      # ── 屏蔽基类字段：STM32F4 USART 无 FIFO 硬件 ───────────────────────
+      fifo_mode:
+        presence: absent # STM32F4 不支持 FIFO，完全屏蔽此字段
+
+      fifo_tx_threshold:
+        presence: absent
+
+      fifo_rx_threshold:
+        presence: absent
+
+      # ── 覆写过采样（STM32F4 支持 8/16 倍，默认 16）──────────────────────
+      oversampling:
+        type: enum
+        presence: optional
+        configurable: true
+        default: "16"
+        options: [ "8", "16" ]
+        kconfig_symbol: "STM32F4_UART1_OVERSAMPLING"
+        description: "过采样（8倍可提升最高波特率，但降低噪声容限）"
+
+      # ── 屏蔽 IrDA（STM32F4 USART1 不支持 IrDA）─────────────────────────
+      irda_mode:
+        presence: absent
+
+      # ── 保留 RS-485（STM32F4 USART 支持 DE 引脚）───────────────────────
+      rs485_mode:
+        type: bool
+        presence: optional
+        configurable: true
+        default: false
+        kconfig_symbol: "STM32F4_UART1_RS485_MODE"
+        kconfig_prompt: "USART1 RS-485 Mode"
+        description: "使能 RS-485 模式（使用 PA12 作为 DE 引脚）"
+
+      rs485_de_polarity:
+        type: enum
+        presence: conditional
+        condition: "rs485_mode.default == true"
+        configurable: true
+        default: high
+        options: [ high, low ]
+        kconfig_symbol: "STM32F4_UART1_RS485_DE_POLARITY"
+
+      # ── STM32F4 USART1 专有字段：One-bit 采样 ────────────────────────────
+      one_bit_sampling:
+        type: bool
+        presence: optional # STM32F4 特有，基类中无此字段
+        configurable: true
+        default: false
+        kconfig_symbol: "STM32F4_UART1_ONE_BIT_SAMPLING"
+        kconfig_prompt: "USART1 One-Bit Sampling Method"
+        description: "使能单比特采样（降噪，但减小噪声容限裕量）"
+
+      # ── 引脚定义（覆写基类 null 默认值，填充 STM32F4 实际引脚）─────────
+      pins:
+        presence: always
+        configurable: true # STM32F4 支持引脚重映射，允许用户修改
+        default: *_uart1_default_pins
+        description: "USART1 引脚映射（默认：PA9=TX, PA10=RX, PA12=RTS, PA11=CTS）"
+        fields:
+          tx:
+            type: pin
+            presence: always
+            configurable: true
+            default:
+              port: A
+              number: 9
+              af: GPIO_AF7_USART1
+              <<: *_f4_pin_base_out
+            description: "TX 引脚（可重映射：PA9 或 PB6）"
+          rx:
+            type: pin
+            presence: always
+            configurable: true
+            default:
+              port: A
+              number: 10
+              af: GPIO_AF7_USART1
+              <<: *_f4_pin_base_in
+            description: "RX 引脚（可重映射：PA10 或 PB7）"
+          rts:
+            type: pin
+            presence: conditional
+            condition: "hardware_flow_control.default != disabled"
+            configurable: true
+            default:
+              port: A
+              number: 12
+              af: GPIO_AF7_USART1
+              <<: *_f4_pin_base_out
+          cts:
+            type: pin
+            presence: conditional
+            condition: "hardware_flow_control.default != disabled"
+            configurable: true
+            default:
+              port: A
+              number: 11
+              af: GPIO_AF7_USART1
+              <<: *_f4_pin_base_in
+          de:
+            type: pin
+            presence: conditional
+            condition: "rs485_mode.default == true"
+            configurable: true
+            default:
+              port: A
+              number: 12
+              af: GPIO_AF7_USART1
+              <<: *_f4_pin_base_out
+            description: "RS-485 方向使能引脚（与 RTS 共用 PA12）"
+
+  # ============================================================================
+  # uart2 — STM32F4 USART2 实例（精简展示）
+  # 挂载总线：APB1（最高 42 MHz），无硬件流控引脚在常见封装
+  # ============================================================================
+  uart2:
+    $extends: "peripheral_types.yaml#/templates/base_uart"
+    meta:
+      instance: USART2
+      bus: APB1
+      description: "STM32F4 USART2，挂载 APB1（42MHz），常用于调试或低速设备"
+
+    presence: optional
+    configurable: true
+    default: disabled
+    kconfig_symbol: "STM32F4_UART2_ENABLE"
+    kconfig_prompt: "Enable USART2"
+
+    resources:
+      irq:
+        presence: always
+        configurable: true
+        default:
+          enabled: true
+          vector: USART2_IRQn
+        fields:
+          priority:
+            type: uint8
+            presence: always
+            configurable: true
+            default: 6
+            range: [ 0, 15 ]
+          subpriority:
+            type: uint8
+            presence: always
+            configurable: true
+            default: 0
+            range: [ 0, 15 ]
+      dma_tx:
+        presence: optional
+        configurable: true
+        default: disabled
+        fields:
+          controller:
+            type: uint8
+            default: 2
+            presence: always
+            configurable: false
+            description: "DMA控制器编号"
+          stream:
+            type: uint8
+            presence: always
+            configurable: false
+            default: 6
+          channel:
+            type: uint8
+            presence: always
+            configurable: false
+            default: 4
+      dma_rx:
+        presence: optional
+        configurable: true
+        default: disabled
+        fields:
+          controller:
+            type: uint8
+            default: 2
+            presence: always
+            configurable: false
+            description: "DMA控制器编号"
+          stream:
+            type: uint8
+            presence: always
+            configurable: false
+            default: 5
+          channel:
+            type: uint8
+            presence: always
+            configurable: false
+            default: 4
+
+    fields:
+      baud_rate:
+        type: uint32
+        presence: always
+        configurable: true
+        default: 115200
+        options: [ 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600 ]
+        unit: "bps"
+        kconfig_symbol: "STM32F4_UART2_BAUD_RATE"
+
+      data_bits:
+        type: uint8
+        presence: always
+        configurable: true
+        default: 8
+        options: [ 8, 9 ]
+        kconfig_symbol: "STM32F4_UART2_DATA_BITS"
+
+      stop_bits:
+        type: enum
+        presence: always
+        configurable: true
+        default: "1"
+        options: [ "0.5", "1", "1.5", "2" ]
+        kconfig_symbol: "STM32F4_UART2_STOP_BITS"
+
+      parity:
+        type: enum
+        presence: always
+        configurable: true
+        default: none
+        options: [ none, even, odd ]
+        kconfig_symbol: "STM32F4_UART2_PARITY"
+
+      hardware_flow_control:
+        presence: absent # USART2 在 STM32F407VGT6 标准引脚无 RTS/CTS
+
+      fifo_mode:
+        presence: absent
+
+      fifo_tx_threshold:
+        presence: absent
+
+      fifo_rx_threshold:
+        presence: absent
+
+      irda_mode:
+        presence: absent
+
+      rs485_mode:
+        type: bool
+        presence: optional
+        configurable: true
+        default: false
+        kconfig_symbol: "STM32F4_UART2_RS485_MODE"
+
+      rs485_de_polarity:
+        type: enum
+        presence: conditional
+        condition: "rs485_mode.default == true"
+        configurable: true
+        default: high
+        options: [ high, low ]
+
+      pins:
+        presence: always
+        configurable: true
+        default: *_uart2_default_pins
+        fields:
+          tx:
+            type: pin
+            presence: always
+            configurable: true
+            default:
+              port: A
+              number: 2
+              af: GPIO_AF7_USART2
+              <<: *_f4_pin_base_out
+          rx:
+            type: pin
+            presence: always
+            configurable: true
+            default:
+              port: A
+              number: 3
+              af: GPIO_AF7_USART2
+              <<: *_f4_pin_base_in
+
+  # ============================================================================
+  # spi1 — STM32F4 SPI1 实例（精简展示结构完整性）
+  # ============================================================================
+  spi1:
+    $extends: "peripheral_types.yaml#/templates/base_spi"
+    meta:
+      instance: SPI1
+      bus: APB2
+      description: "STM32F4 SPI1，挂载 APB2（84MHz）"
+
+    presence: optional
+    configurable: true
+    default: disabled
+    kconfig_symbol: "STM32F4_SPI1_ENABLE"
+    kconfig_prompt: "Enable SPI1"
+
+    resources:
+      irq:
+        presence: always
+        configurable: true
+        default: { enabled: true, vector: SPI1_IRQn }
+        fields:
+          priority:
+            type: uint8
+            presence: always
+            configurable: true
+            default: 5
+            range: [ 0, 15 ]
+          subpriority:
+            type: uint8
+            presence: always
+            configurable: true
+            default: 0
+            range: [ 0, 15 ]
+      dma_tx:
+        presence: optional
+        configurable: true
+        default: disabled
+        fields:
+          controller: { type: uint8, default: 2, presence: always, configurable: false }
+          stream: { type: uint8, presence: always, configurable: false, default: 3 }
+          channel: { type: uint8, presence: always, configurable: false, default: 3 }
+      dma_rx:
+        presence: optional
+        configurable: true
+        default: disabled
+        fields:
+          controller: { type: uint8, default: 2, presence: always, configurable: false }
+          stream: { type: uint8, presence: always, configurable: false, default: 0 }
+          channel: { type: uint8, presence: always, configurable: false, default: 3 }
+
+    fields:
+      mode: { type: enum, presence: always, configurable: true, default: master, options: [ master, slave ], kconfig_symbol: "STM32F4_SPI1_MODE" }
+      clock_polarity: { type: enum, presence: always, configurable: true, default: low, options: [ low, high ], kconfig_symbol: "STM32F4_SPI1_CPOL" }
+      clock_phase: { type: enum, presence: always, configurable: true, default: first_edge, options: [ first_edge, second_edge ], kconfig_symbol: "STM32F4_SPI1_CPHA" }
+      data_bits: { type: uint8, presence: always, configurable: true, default: 8, options: [ 8, 16 ], kconfig_symbol: "STM32F4_SPI1_DATA_BITS" }
+      bit_order: { type: enum, presence: always, configurable: true, default: msb_first, options: [ msb_first, lsb_first ], kconfig_symbol: "STM32F4_SPI1_BIT_ORDER" }
+      clock_divider:
+        type: enum
+        presence: always
+        configurable: true
+        default: "8"
+        options: [ "2", "4", "8", "16", "32", "64", "128", "256" ]
+        kconfig_symbol: "STM32F4_SPI1_CLK_DIV"
+        description: "SPI1 时钟分频（APB2@84MHz，/8 = 10.5MHz）"
+      nss_mode: { type: enum, presence: always, configurable: true, default: software, options: [ software, hardware_output, hardware_input ], kconfig_symbol: "STM32F4_SPI1_NSS_MODE" }
+      pins:
+        presence: always
+        configurable: true
+        default: *_spi1_default_pins
+        fields:
+          sck: { type: pin, presence: always, configurable: true, default: { port: A, number: 5, af: GPIO_AF5_SPI1, direction: output, mode: alternate, pull: none, speed: very_high } }
+          mosi: { type: pin, presence: always, configurable: true, default: { port: A, number: 7, af: GPIO_AF5_SPI1, direction: output, mode: alternate, pull: none, speed: very_high } }
+          miso: { type: pin, presence: always, configurable: true, default: { port: A, number: 6, af: GPIO_AF5_SPI1, direction: input, mode: alternate, pull: none, speed: very_high } }
+          nss: { type: pin, presence: optional, configurable: true, default: null }
+
+  # ============================================================================
+  # i2c1 — STM32F4 I2C1 实例
+  # ============================================================================
+  i2c1:
+    $extends: "peripheral_types.yaml#/templates/base_i2c"
+    meta:
+      instance: I2C1
+      bus: APB1
+      description: "STM32F4 I2C1，挂载 APB1（42MHz）"
+
+    presence: optional
+    configurable: true
+    default: disabled
+    kconfig_symbol: "STM32F4_I2C1_ENABLE"
+    kconfig_prompt: "Enable I2C1"
+
+    resources:
+      irq_event:
+        presence: always
+        configurable: true
+        default: { enabled: true, vector: I2C1_EV_IRQn }
+        fields:
+          priority: { type: uint8, presence: always, configurable: true, default: 5, range: [ 0, 15 ] }
+      irq_error:
+        presence: always
+        configurable: true
+        default: { enabled: true, vector: I2C1_ER_IRQn }
+        fields:
+          priority: { type: uint8, presence: always, configurable: true, default: 4, range: [ 0, 15 ] }
+      dma_tx:
+        presence: optional
+        configurable: true
+        default: disabled
+        fields:
+          controller: { type: uint8, default: 2, presence: always, configurable: false }
+          stream: { type: uint8, presence: always, configurable: false, default: 6 }
+          channel: { type: uint8, presence: always, configurable: false, default: 1 }
+      dma_rx:
+        presence: optional
+        configurable: true
+        default: disabled
+        fields:
+          controller: { type: uint8, default: 2, presence: always, configurable: false }
+          stream: { type: uint8, presence: always, configurable: false, default: 0 }
+          channel: { type: uint8, presence: always, configurable: false, default: 1 }
+
+    fields:
+      speed_mode: { type: enum, presence: always, configurable: true, default: standard, options: [ standard, fast ], kconfig_symbol: "STM32F4_I2C1_SPEED_MODE", description: "STM32F4 I2C1 不支持 Fast-mode Plus（1MHz），最高 400kHz" }
+      clock_speed: { type: uint32, presence: always, configurable: true, default: 100000, options: [ 10000, 100000, 400000 ], unit: "Hz", kconfig_symbol: "STM32F4_I2C1_CLOCK_SPEED" }
+      address_mode: { type: enum, presence: always, configurable: true, default: "7bit", options: [ "7bit", "10bit" ], kconfig_symbol: "STM32F4_I2C1_ADDR_MODE" }
+      general_call: { type: bool, presence: optional, configurable: true, default: false, kconfig_symbol: "STM32F4_I2C1_GENERAL_CALL" }
+      no_stretch: { type: bool, presence: optional, configurable: true, default: false, kconfig_symbol: "STM32F4_I2C1_NO_STRETCH" }
+      duty_cycle:
+        # STM32F4 I2C 特有：快速模式占空比
+        type: enum
+        presence: conditional
+        condition: "speed_mode.default == fast"
+        configurable: true
+        default: "16_9"
+        options: [ "2", "16_9" ]
+        kconfig_symbol: "STM32F4_I2C1_DUTY_CYCLE"
+        description: "I2C 快速模式 SCL 占空比（2 = Tlow/Thigh=2，16_9 = 更接近 50%）"
+      pins:
+        presence: always
+        configurable: true
+        default: *_i2c1_default_pins
+        fields:
+          scl: { type: pin, presence: always, configurable: true, default: { port: B, number: 6, af: GPIO_AF4_I2C1, direction: output, mode: alternate_open_drain, pull: up, speed: high } }
+          sda: { type: pin, presence: always, configurable: true, default: { port: B, number: 7, af: GPIO_AF4_I2C1, direction: output, mode: alternate_open_drain, pull: up, speed: high } }
