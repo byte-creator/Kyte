@@ -8,6 +8,143 @@
 
 当前示例工程以 `boards.yaml` 作为板级入口，并通过 `boards.yaml` 的 `meta.mcu_ref` 自动关联 `stm32f407.yaml`。
 
+## TODO:YAML规范建议调整
+需要对你的 YAML 描述规范做这些补充，才能更自然地适配这套设备驱动框架。
+
+**YAML 规范建议调整**
+
+1. 增加运行期匹配字段
+
+建议在外设实例和板级设备实例上支持：
+
+```yaml
+compatible: "ti,tmp102"
+device_id: "TMP102"
+```
+
+`compatible` 用于驱动匹配，`device_id` 可由 Python 转成枚举或 hash，避免运行期字符串比较。
+
+2. 增加 `runtime` 块
+
+建议新增：
+
+```yaml
+runtime:
+  device_name: "temp0"
+  driver_hint: "tmp102"
+  init_order: 60
+  auto_probe: true
+  probe_defer: false
+```
+
+用途：
+
+- `device_name`：生成运行期 `device.name`
+- `driver_hint`：可选强绑定或优先匹配
+- `init_order`：控制静态注册顺序
+- `auto_probe`：是否注册后立即尝试绑定
+- `probe_defer`：是否允许延迟 probe
+
+3. 明确 `meta.kind` 的运行期语义
+
+你现在已经按 `meta.kind` 分组生成 Kconfig。建议进一步规定它也用于生成运行期设备类别，例如：
+
+```yaml
+meta:
+  kind: i2c_controller
+```
+
+或：
+
+```yaml
+meta:
+  kind: i2c_device
+```
+
+建议区分：
+
+```text
+uart_controller
+i2c_controller
+spi_controller
+gpio_controller
+i2c_device
+spi_device
+uart_device
+platform_device
+```
+
+4. 扩展 `bus_binding`
+
+你现在的 `bus_binding.peripheral_ref` 很适合表达板级设备挂接关系。建议明确它最终生成：
+
+```text
+device.parent
+device.bus
+```
+
+可以补充：
+
+```yaml
+bus_binding:
+  bus_type: i2c
+  peripheral_ref:
+    $ref: "../../mcu/stm32f4/peripherals.yaml#/peripherals/i2c1"
+```
+
+这样 Python 可以明确知道板级设备应注册到 `i2c_bus`，父设备是 `i2c1_device`。
+
+5. 规范 resources 到运行期 resource type 的映射
+
+建议把资源类型固定下来，例如：
+
+```text
+mmio       -> EDF_RES_MEM
+irq        -> EDF_RES_IRQ
+dma_tx     -> EDF_RES_DMA
+dma_rx     -> EDF_RES_DMA
+clock      -> EDF_RES_CLOCK
+reset_pin  -> EDF_RES_GPIO
+cs_pin     -> EDF_RES_GPIO / EDF_RES_SPI_CS
+pins       -> EDF_RES_PINCTRL
+address    -> EDF_RES_BUS_ADDR
+```
+
+这样 Python 生成 `device_resource[]` 时不会依赖命名猜测。
+
+6. 增加生成 C 代码的章节
+
+你当前规范主要描述 Kconfig 生成。建议新增一章：
+
+```text
+C 代码生成
+  generated_configs.c
+  generated_resources.c
+  generated_devices.c
+  generated_board_init.c
+  generated_ids.h
+```
+
+并规定：
+
+```text
+presence: absent 不生成 C 字段
+optional 受 Kconfig 控制
+conditional 优先静态求值
+fields 生成 config struct
+resources 生成 resource table
+bus_binding 生成 parent/bus 关系
+```
+
+7. 明确运行期不保留 YAML 语义
+
+建议在规范中写清楚：
+
+```text
+$extends / $ref / $override / options / configurable / condition 等复杂语义只存在于 Python 解析期。
+运行期 C 框架只接收完全展开后的 device/resource/config 静态表。
+```
+
 ## 目录说明
 
 | 文件/目录 | 说明                                   |
