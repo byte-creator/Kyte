@@ -9,9 +9,6 @@
 当前示例工程以 `boards.yaml` 作为板级入口，并通过 `boards.yaml` 的 `meta.mcu_ref` 自动关联 `stm32f407.yaml`。
 
 ## TODO:YAML规范建议调整
-需要对你的 YAML 描述规范做这些补充，才能更自然地适配这套设备驱动框架。
-
-**YAML 规范建议调整**
 
 1. 增加运行期匹配字段
 
