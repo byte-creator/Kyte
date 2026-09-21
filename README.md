@@ -159,6 +159,7 @@ $extends / $ref / $override / options / configurable / condition 等复杂语义
 | `peripheral_types.yaml` | MCU 外设类型模板。                          |
 | `kconfig_out/` | 默认生成的 Kconfig 文件、`.config` 和符号映射，可指定其他文件夹 |
 | `config_export/` | `.config` 默认生成的校验成功后的导出文件，可指定其他文件夹            |
+| `tests/` | 标准库 `unittest` 回归用例，`python3 -m unittest discover -s tests`。 |
 
 ## 环境搭建
 
@@ -193,6 +194,9 @@ Kconfig/menuconfig 本身不由本项目安装。若需要交互式配置界面�
 python .\yaml_validator.py .\boards.yaml
 ```
 
+三个阶段使用同一套入口扩展：只传 `boards.yaml` 时，校验器会按 `meta.mcu_ref`
+自动补入 `stm32f407.yaml` 一起校验和展开，与生成器看到的树保持一致。
+
 如果希望同时输出完全展开后的 YAML：
 
 ```powershell
@@ -210,7 +214,7 @@ python .\yaml_validator.py .\boards.yaml --strict
 | 参数 | 说明 |
 | --- | --- |
 | `--json` | 以 JSON 输出诊断。 |
-| `--dump-resolved PATH` | 输出展开后的 YAML 树。 |
+| `--dump-resolved PATH` | 输出合并展开后的完整 YAML 树，包含 `meta.mcu_ref` 指向的外设文件，可直接交给 `--from-resolved`。 |
 | `--max-errors N` | 限制文本输出错误数量，`0` 表示不限制。 |
 | `--no-color` | 关闭彩色输出。 |
 | `--strict` | 启用严格模式。 |
@@ -248,11 +252,8 @@ python .\yaml_to_kconfig.py .\hw_resolved.yaml --from-resolved -o .\kconfig_out
 kconfig_out/.config
 ```
 
-本仓库当前已经有一份示例 `.config`：
-
-```text
-kconfig_out/.config
-```
+仓库当前不附带预生成好的 `.config` 示例，需要你用自己的 menuconfig 流程产出；
+`.config` 的书写形式和逐条校验规则见 `.config验证规范.md`。
 
 ### 4. 校验 `.config` 并导出工程文件
 
@@ -436,8 +437,12 @@ Kconfig 生成已经覆盖：
 7. select 环检测尚未实现  
    生成器目前没有完整 select 图环检测。设备和外设关系变复杂后，应加入 select/depends 图分析，避免 Kconfig 依赖环。
 
-8. 测试体系还不完整  
-   当前主要通过样例 YAML 和手工构造 `.config` 验证。后续应补充自动化单元测试和回归样例，覆盖继承、引用、覆写、condition、choice、pin、bus_binding 等关键路径。
+8. 测试只覆盖到工具链自洽，还没覆盖真实前端  
+   `tests/` 已经用标准库 `unittest` 提供自动化回归（`python3 -m unittest discover -s tests`），
+   覆盖继承、引用与环、覆写、condition、choice 与 pin 符号、`bus_binding` 展开、
+   三阶段产物一致性和导出文件转义等路径；可选地用 `kconfiglib` 解析生成的 Kconfig
+   集合，缺依赖时该用例自动跳过。尚未覆盖的是真实 menuconfig 前端产出的 `.config`、
+   多板型批量生成，以及编译期对 `hw_config.h` 的实际消费。
 
 9. 跨平台脚本包装不足  
    当前 README 以 Windows PowerShell 为主。后续可以补充 Linux/macOS 命令、`requirements.txt`、Makefile 或统一 CLI 入口。
@@ -445,11 +450,17 @@ Kconfig 生成已经覆盖：
 10. 规范与实现仍需同步维护  
     YAML 描述规范、Kconfig 生成规范、`.config` 验证规范已经比较完整，但实现还没有覆盖全部条款。后续每新增规范条款，建议同步补充测试和实现状态表。
 
+11. `$override` 里改写 `kconfig_symbol` 时两步流程仍有差异  
+    展开后的树会记下被覆写的字段名，但不记覆写节点自带的 `kconfig_symbol`。因此
+    `--dump-resolved` + `--from-resolved` 得到的符号名，可能与直接传入口文件时不同
+    （示例 `boards.yaml` 中 `gps` 的波特率覆写即属此类）。要彻底消除需要把覆写出处
+    一并写入展开结果。
+
 ## 建议开发顺序
 
 后续如果继续推进，建议按以下顺序做：
 
-1. 增加 `requirements.txt` 和自动化测试目录。
+1. 补 `requirements.txt` 和 CI，把现有 `tests/` 接入自动执行。
 2. 扩展 `hw_kconfig_map.json`，让生成器直接输出 emission/owner/select/override 元信息。
 3. 完善 `.config` 校验器的 condition/depends_on 表达式求值。
 4. 优化 C 头文件导出格式，生成驱动更容易消费的结构化宏。
