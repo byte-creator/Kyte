@@ -935,6 +935,13 @@ def collect_device_selects(ctx: GenerationContext, device: dict[str, Any]) -> li
     pref = get_peripheral_ref(device)
     if not isinstance(pref, dict):
         return []
+    # YAML转Kconfig规范 §8.1：select 目标按被引用外设的路径查符号表，这样外设
+    # 没有显式写 kconfig_symbol 时也能拿到推导出的 ENABLE 符号。
+    source = pref.get("__ref_source")
+    if isinstance(source, str) and source:
+        symbol = ctx.symbol_by_path.get(source)
+        if isinstance(symbol, str) and symbol:
+            return [sanitize_symbol(symbol)]
     symbol = pref.get("kconfig_symbol")
     if isinstance(symbol, str) and symbol:
         return [sanitize_symbol(symbol)]

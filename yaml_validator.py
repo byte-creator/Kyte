@@ -1253,6 +1253,10 @@ class HardwareYamlValidator:
                               file, path)
             return node
         expanded = copy.deepcopy(target_resolved)
+        # 记下引用目标在树内的路径。YAML转Kconfig规范 §8.1 要求 select 目标通过
+        # 符号表按该路径查得；不保留出处就只能依赖节点上恰好写了的
+        # kconfig_symbol，没写的外设会静默丢掉 select。
+        expanded["__ref_source"] = target.yaml_path
         if "$override" in node:
             expanded = self._apply_override(file, expanded, node, path)
         for key, value in node.items():

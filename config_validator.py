@@ -444,8 +444,15 @@ def attach_bus_select_targets(resolved: dict[str, Any], expected: dict[str, Expe
         pref = get_peripheral_ref(device)
         if not device_symbol or not isinstance(pref, dict):
             continue
-        target_symbol = pref.get("kconfig_symbol")
-        if isinstance(target_symbol, str) and target_symbol:
+        # 与生成器一致：先按被引用外设的路径查符号，查不到再退回节点上显式写的
+        # kconfig_symbol，否则没命名的外设会漏掉 select 联动检查。
+        target_symbol: str | None = None
+        source = pref.get("__ref_source")
+        if isinstance(source, str) and source:
+            target_symbol = symbol_for_path(source, expected)
+        if not target_symbol and isinstance(pref.get("kconfig_symbol"), str):
+            target_symbol = pref.get("kconfig_symbol")
+        if target_symbol:
             expected[device_symbol].select_symbol = normalize_symbol(target_symbol)
 
 

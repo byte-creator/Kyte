@@ -335,6 +335,97 @@ devices:
         self.assertIn("/peripherals/uart1/fields/baud/presence", output)
 
 
+class TestSelectForPeripheralWithoutSymbolName(unittest.TestCase):
+    """A device bound to a peripheral that does not declare its own
+    `kconfig_symbol` emitted no `select`, so enabling the device never enabled
+    the peripheral -- and post-validation missed the same thing, exporting a
+    contradictory .config happily."""
+
+    YAML = """
+$type: standalone
+meta:
+  name: selboard
+  version: "1"
+  type: standalone
+  mcu_family: STM32F4
+templates:
+  base_dev:
+    meta: {kind: board_device}
+    presence: optional
+    configurable: true
+    default: disabled
+peripherals:
+  uart3:
+    meta: {kind: uart}
+    presence: optional
+    configurable: true
+    default: disabled
+    fields:
+      baud:
+        type: int
+        presence: always
+        configurable: true
+        default: 9600
+        range: [0, 921600]
+        options: [9600]
+devices:
+  modem:
+    $extends: "#/templates/base_dev"
+    meta: {kind: uart_device}
+    presence: optional
+    configurable: true
+    default: disabled
+    bus_binding:
+      peripheral_ref:
+        $ref: "#/peripherals/uart3"
+"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.work = Path(tempfile.mkdtemp(prefix="kyte-select-"))
+        cls.board = cls.work / "board.yaml"
+        cls.board.write_text(cls.YAML, encoding="utf-8")
+        proc = run_generator(cls.board, cls.work / "out")
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+
+    def test_device_enables_its_bound_peripheral(self) -> None:
+        text = (self.work / "out" / "Kconfig.board").read_text(encoding="utf-8")
+        block = text.split("config BOARD_MODEM_ENABLE", 1)
+        self.assertTrue(len(block) > 1, text)
+        self.assertIn("select STM32F4_UART3_ENABLE", block[1].split("endmenu")[0])
+
+    def test_selected_symbol_is_actually_defined(self) -> None:
+        emitted = "\n".join(
+            p.read_text(encoding="utf-8") for p in (self.work / "out").glob("Kconfig*")
+        )
+        self.assertIn("config STM32F4_UART3_ENABLE", emitted, "select would dangle")
+
+    def test_post_validation_rejects_disabled_select_target(self) -> None:
+        cfg = self.work / "bad.config"
+        cfg.write_text(
+            "CONFIG_BOARD_MODEM_ENABLE=y\nCONFIG_STM32F4_UART3_ENABLE=n\n", encoding="utf-8"
+        )
+        proc = subprocess.run(
+            [
+                sys.executable, str(REPO_ROOT / "config_validator.py"), str(cfg),
+                "--map", str(self.work / "out" / "hw_kconfig_map.json"),
+                "--yaml-entry", str(self.board),
+                "-o", str(self.work / "export"),
+            ],
+            cwd=self.work,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        combined = proc.stdout + proc.stderr
+        self.assertEqual(proc.returncode, 1, combined)
+        self.assertIn("PostDeviceEnableSelectsPeripheral", combined)
+        self.assertFalse(
+            (self.work / "export" / "hw_config.h").exists(),
+            "a .config violating select must not be exported",
+        )
+
+
 class TestOverrideCanTargetResources(unittest.TestCase):
     """`$override` only looked inside `fields:`, so overriding a peripheral
     resource raised O005 even though the name exists in the expanded target."""
