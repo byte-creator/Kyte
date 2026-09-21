@@ -1094,6 +1094,10 @@ Kconfig（顶层，由构建系统 source）
      所有 $extends / $ref / $override / 锚点均已展开
      所有 options 继承已解析
      所有 presence 校验已通过
+     树中带 __ 前缀的是展开阶段写入的内部出处键，不属于用户可书写字段：
+       __ref_source             引用目标在树内的路径，供 select 按符号表反查
+       __board_override_fields  该 bus_binding 显式 $override 过的字段名集合
+     两者只增不改，请勿重命名或删除，否则下游会退回旧的推导失败行为
      用途：供开发者审查合并结果，排查继承歧义
 
 7.3  生成 hw_kconfig_map.json（可选，IDE 集成用）

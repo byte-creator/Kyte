@@ -214,7 +214,7 @@ python .\yaml_validator.py .\boards.yaml --strict
 | 参数 | 说明 |
 | --- | --- |
 | `--json` | 以 JSON 输出诊断。 |
-| `--dump-resolved PATH` | 输出合并展开后的完整 YAML 树，包含 `meta.mcu_ref` 指向的外设文件，可直接交给 `--from-resolved`。 |
+| `--dump-resolved PATH` | 输出合并展开后的完整 YAML 树，包含 `meta.mcu_ref` 指向的外设文件，可直接交给 `--from-resolved`。树里的 `__ref_source` / `__board_override_fields` 是展开阶段写的内部出处键，见 `YAML描述规范.md` 7.2。 |
 | `--max-errors N` | 限制文本输出错误数量，`0` 表示不限制。 |
 | `--no-color` | 关闭彩色输出。 |
 | `--strict` | 启用严格模式。 |
