@@ -1274,17 +1274,27 @@ class HardwareYamlValidator:
             override_path = yaml_path_join(yaml_path_join(path, "$override"), field_name)
             if not is_mapping(override):
                 continue
-            if is_mapping(target.get("fields")) and field_name in target["fields"]:
-                parent_field = target["fields"][field_name]
+            # `fields` 和 `resources` 都是引用目标里的具名子节点，$override
+            # 对二者的有效性一致；只查 fields 会把合法的资源覆写误报成 O005。
+            container = next(
+                (
+                    group
+                    for group in (target.get("fields"), target.get("resources"))
+                    if is_mapping(group) and field_name in group
+                ),
+                None,
+            )
+            if container is not None:
+                parent_field = container[field_name]
                 if is_mapping(parent_field):
                     merged = copy.deepcopy(parent_field)
                     for key, value in override.items():
                         merged[key] = copy.deepcopy(value)
                     self._apply_options_merge(file, override_path, merged, parent_field, override,
                                               strict_override=strict)
-                    target["fields"][field_name] = merged
+                    container[field_name] = merged
                 else:
-                    target["fields"][field_name] = copy.deepcopy(override)
+                    container[field_name] = copy.deepcopy(override)
             elif field_name in target:
                 parent_value = target[field_name]
                 if is_mapping(parent_value):

@@ -266,6 +266,78 @@ devices:
         self.assertEqual(proc.returncode, 1, combined)
 
 
+class TestOverrideCanTargetResources(unittest.TestCase):
+    """`$override` only looked inside `fields:`, so overriding a peripheral
+    resource raised O005 even though the name exists in the expanded target."""
+
+    YAML = """
+$type: standalone
+templates:
+  base_dev:
+    meta: {kind: board_device}
+    presence: optional
+    configurable: true
+    default: disabled
+peripherals:
+  uart1:
+    meta: {kind: uart}
+    presence: optional
+    configurable: true
+    default: disabled
+    resources:
+      dma_tx:
+        type: int
+        presence: optional
+        configurable: true
+        default: 1
+        range: [0, 7]
+    fields:
+      baud_rate:
+        type: int
+        presence: always
+        configurable: true
+        default: 115200
+        range: [1200, 921600]
+devices:
+  gps:
+    $extends: "#/templates/base_dev"
+    meta: {kind: uart_device}
+    presence: optional
+    configurable: true
+    default: disabled
+    bus_binding:
+      peripheral_ref:
+        $ref: "#/peripherals/uart1"
+        $override:
+          dma_tx:
+@TARGET@
+"""
+
+    def _resolve(self, target: str) -> dict:
+        path = write_fixture("ovr.yaml", self.YAML.replace("@TARGET@", target))
+        dump = path.parent / "resolved.yaml"
+        proc = run_validator(path, "--dump-resolved", str(dump))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        import yaml
+
+        with dump.open(encoding="utf-8") as handle:
+            return yaml.safe_load(handle)
+
+    def test_resource_override_is_applied_keywise(self) -> None:
+        root = self._resolve("            default: 3")
+        dma = root["devices"]["gps"]["bus_binding"]["peripheral_ref"]["resources"]["dma_tx"]
+        self.assertEqual(dma["default"], 3)
+        self.assertEqual(dma["range"], [0, 7], "unmentioned attributes must survive")
+
+    def test_unknown_name_still_reports_o005(self) -> None:
+        path = write_fixture("ovr.yaml", self.YAML.replace("@TARGET@", "            default: 3"))
+        broken = path.read_text(encoding="utf-8").replace("          dma_tx:", "          nope:")
+        path.write_text(broken, encoding="utf-8")
+        proc = run_validator(path)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("O005", proc.stdout + proc.stderr)
+
+
 class TestPresenceExemptionMarkers(unittest.TestCase):
     """PR005/PR008 *require* `$force_absent` / `$resurrect`, but PR011 then
     rejected the marker for still being present, so the spec-sanctioned presence
