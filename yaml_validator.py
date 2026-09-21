@@ -48,12 +48,16 @@ class HardwareYamlLoader(yaml.SafeLoader):
     pass
 
 
-for first_char, resolvers in list(HardwareYamlLoader.yaml_implicit_resolvers.items()):
-    HardwareYamlLoader.yaml_implicit_resolvers[first_char] = [
+# 赋一个全新 dict 而不是就地改写：直接 `HardwareYamlLoader.yaml_implicit_resolvers[k] = ...`
+# 改的是父类 SafeLoader 的那一张表，会让整个进程的 yaml.safe_load 失去 bool 解析。
+HardwareYamlLoader.yaml_implicit_resolvers = {
+    first_char: [
         (tag, regexp)
         for tag, regexp in resolvers
         if tag != "tag:yaml.org,2002:bool"
     ]
+    for first_char, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
 
 HardwareYamlLoader.add_implicit_resolver(
     "tag:yaml.org,2002:bool",
@@ -349,15 +353,7 @@ class HardwareYamlValidator:
         for file in self.entry_files:
             root = self._resolve_file(file)
             self.resolved_roots[str(file)] = root
-            if self._has_unresolved_control_key(root):
-                if not self._only_template_placeholders(root):
-                    self.report.warning(
-                        "SKIP_RESOLVED",
-                        "This file still has unresolved $extends/$ref markers; resolved-stage semantic checks were skipped to avoid cascading noise.",
-                        file,
-                    )
-            else:
-                self._validate_resolved_file(file, root)
+            self._validate_resolved_file(file, root)
         return self.report
 
     def _validate_raw_all_reachable(self) -> None:
@@ -1072,21 +1068,23 @@ class HardwareYamlValidator:
             return replaced
         if child.get("presence") == "absent":
             self._validate_presence_transition(file, path, parent, child)
-            return {k: copy.deepcopy(v) for k, v in child.items() if
-                    k in {"presence", "$force_absent", "$resurrect", "description"}}
+            masked = {k: copy.deepcopy(v) for k, v in child.items()
+                      if k in {"presence", "$force_absent", "$resurrect", "description"}}
+            # 豁免标记只是 presence 转换的输入，判定完就该消费掉；留着会被
+            # resolved 阶段当成“展开后仍残留的控制键”报 PR011。
+            for key in ("$force_absent", "$resurrect"):
+                masked.pop(key, None)
+            return masked
         if child.get("$merge") is True:
             merged = self._deep_merge(parent, child)
             merged.pop("$merge", None)
         else:
             merged = copy.deepcopy(parent)
             for key, value in child.items():
-                if key in {"$force_absent", "$resurrect"}:
-                    merged[key] = value
-                elif key.startswith("options_") or key == "options":
-                    merged[key] = copy.deepcopy(value)
-                else:
-                    merged[key] = copy.deepcopy(value)
+                merged[key] = copy.deepcopy(value)
         self._validate_presence_transition(file, path, parent, child)
+        for key in ("$force_absent", "$resurrect"):
+            merged.pop(key, None)
         self._apply_options_merge(file, path, merged, parent, child, strict_override=False)
         return merged
 
@@ -1232,7 +1230,11 @@ class HardwareYamlValidator:
         # 这样同一个外设被多个板级设备引用时，不会互相污染。
         if depth >= 16:
             self.report.error("R007", f"RefDepthError: $ref expansion depth exceeds 16 at {path}.", file, path)
-            return node
+            # 必须把 $ref 摘掉再返回：上层 _resolve_refs_in_tree 会用同一个 depth
+            # 重新遍历子树，留着标记就会在同一层反复触发同一个分支直到爆栈。
+            unresolved = dict(node)
+            unresolved.pop("$ref", None)
+            return unresolved
         try:
             target = normalize_ref(node["$ref"], file, file_aliases=self.file_aliases)
             target_raw = copy.deepcopy(self.cache.get_node(target))
@@ -1263,6 +1265,10 @@ class HardwareYamlValidator:
         overrides = ref_node.get("$override")
         if not is_mapping(overrides):
             return target
+        # 把被覆盖的字段名留在展开结果上。生成器需要它来决定哪些字段要另开
+        # BOARD_* override 条目；$override 本身会被展开掉，不记录的话
+        # --dump-resolved 产出的树就丢失了这份出处信息。
+        target["__board_override_fields"] = sorted(str(name) for name in overrides)
         strict = ref_node.get("$strict") is not False
         for field_name, override in overrides.items():
             override_path = yaml_path_join(yaml_path_join(path, "$override"), field_name)
@@ -1308,38 +1314,42 @@ class HardwareYamlValidator:
                     self.report.error(code, f"Expansion marker '{key}' remains at {path} after resolution.", file,
                                       yaml_path_join(path, key))
             for key in ("$force_absent", "$resurrect"):
-                if key in node:
-                    self.report.error("PR011", f"Presence exemption marker '{key}' remains at {path} after validation.",
-                                      file, yaml_path_join(path, key))
+                if key not in node:
+                    continue
+                if path.startswith("/templates/"):
+                    # 模板里的豁免标记是留给 $extends 消费用的，和 `$ref: null`
+                    # 占位同理，不能当成展开残留。
+                    continue
+                self.report.error("PR011", f"Presence exemption marker '{key}' remains at {path} after validation.",
+                                  file, yaml_path_join(path, key))
 
+        blocked = self._unresolved_marker_paths(root)
         for section in ("templates", "peripherals", "devices"):
             nodes = root.get(section)
             if not is_mapping(nodes):
                 continue
             for name, node in nodes.items():
-                if is_mapping(node):
-                    self._validate_resolved_node(file, root, section, str(name), node, f"/{section}/{name}")
+                if not is_mapping(node):
+                    continue
+                path = f"/{section}/{name}"
+                if any(item == path or item.startswith(f"{path}/") for item in blocked):
+                    # 这个节点自身没展开成功，继续做语义检查只会产出连锁噪音。
+                    # 同文件里其它节点必须照旧检查——整文件跳过会让重复
+                    # kconfig_symbol 之类的错误静默漏掉。
+                    continue
+                self._validate_resolved_node(file, root, section, str(name), node, path)
         self._validate_kconfig_symbols(file, root)
 
-    def _has_unresolved_control_key(self, root: Any) -> bool:
-        return contains_any_key(root, EXPANSION_MARKERS)
+    def _unresolved_marker_paths(self, root: Any) -> list[str]:
+        """列出展开后仍残留控制键的 YAML 路径，模板里的 `$ref: null` 占位除外。"""
 
-    def _only_template_placeholders(self, root: Any) -> bool:
-        """判断剩余控制键是否只是模板里的 `$ref: null` 占位。
-
-        board device 模板需要声明 bus_binding.peripheral_ref 的结构，但具体外设
-        要到板级实例才知道，所以模板中的 `$ref: null` / `$override: {}` 是合法
-        占位，不应该被当作未展开错误。
-        """
-        if not isinstance(root, dict):
-            return False
+        found: list[str] = []
         for path, node in iter_dict_nodes(root):
             for key in EXPANSION_MARKERS:
-                if key not in node:
-                    continue
-                if not self._is_template_bus_ref_placeholder(path, node, key):
-                    return False
-        return True
+                if key in node and not self._is_template_bus_ref_placeholder(path, node, key):
+                    found.append(path)
+                    break
+        return found
 
     def _validate_resolved_node(
             self,
@@ -1554,6 +1564,14 @@ class HardwareYamlValidator:
                         self.report.error("K005",
                                           f"Enum option '{option}' at {field_path} cannot be converted to a Kconfig choice symbol.",
                                           file, field_path)
+                    else:
+                        # 必须登记：`a-b` / `a_b` / `a b` 会规范成同一个符号，
+                        # 不登记就查不出来，生成器会在同一个 choice 里写出多个
+                        # 同名 config，Kconfig 直接不可解析。
+                        self._record_symbol(
+                            file, seen, option_sym,
+                            yaml_path_join(field_path, f"[{option!r}]"),
+                        )
             if is_mapping(node.get("fields")):
                 self._record_field_symbols(file, seen, node["fields"], yaml_path_join(field_path, "fields"), symbol)
 
@@ -1575,16 +1593,6 @@ def contains_key(value: Any, key: str) -> bool:
         return any(contains_key(v, key) for v in value.values())
     if isinstance(value, list):
         return any(contains_key(v, key) for v in value)
-    return False
-
-
-def contains_any_key(value: Any, keys: set[str]) -> bool:
-    if isinstance(value, dict):
-        if any(key in value for key in keys):
-            return True
-        return any(contains_any_key(v, keys) for v in value.values())
-    if isinstance(value, list):
-        return any(contains_any_key(v, keys) for v in value)
     return False
 
 
@@ -1672,6 +1680,53 @@ def option_compatible(ftype: Any, option: Any, default: Any) -> bool:
 def dump_yaml(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+
+def expand_entry_files(files: list[Path]) -> list[Path]:
+    """根据 board.meta.mcu_ref 自动补入 MCU 外设 YAML。
+
+    用户通常只传 boards.yaml，但 Kconfig 需要输出 Kconfig.uart/spi/i2c 等
+    外设文件，board 的 meta.mcu_ref 正好描述了 MCU 外设文件位置。三个阶段必须
+    使用同一套入口扩展，否则 hw_kconfig_map.json 里的外设路径会在 resolved 树中
+    找不到。
+    """
+
+    result: list[Path] = []
+    for file in files:
+        resolved = Path(file).resolve()
+        if resolved not in result:
+            result.append(resolved)
+        try:
+            root = yaml.load(resolved.read_text(encoding="utf-8"), Loader=HardwareYamlLoader)
+        except Exception:
+            continue
+        meta = root.get("meta") if isinstance(root, dict) else None
+        if isinstance(meta, dict) and meta.get("mcu_ref"):
+            mcu_file = (resolved.parent / str(meta["mcu_ref"])).resolve()
+            if mcu_file.exists() and mcu_file not in result:
+                result.insert(0, mcu_file)
+    return result
+
+
+def merge_resolved_roots(roots: dict[str, Any]) -> dict[str, Any]:
+    """Fold every entry file's resolved tree into the single tree the generator uses.
+
+    A single root is returned as-is so top-level sections the toolchain does not
+    know about yet are not dropped; merging is what would discard them.
+    """
+
+    if len(roots) == 1:
+        return next(iter(roots.values()))
+    merged: dict[str, Any] = {"meta": {}, "peripherals": {}, "devices": {}, "templates": {}}
+    for root in roots.values():
+        if not isinstance(root, dict):
+            continue
+        if isinstance(root.get("meta"), dict):
+            merged["meta"].update(root["meta"])
+        for key in ("peripherals", "devices", "templates"):
+            if isinstance(root.get(key), dict):
+                merged[key].update(root[key])
+    return merged
 
 
 def supports_color() -> bool:
@@ -1774,16 +1829,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
-    validator = HardwareYamlValidator([Path(p) for p in args.files], strict=args.strict)
+    # 与 Kconfig 生成器采用同一套入口扩展，否则 --dump-resolved 产出的树会缺
+    # 少 meta.mcu_ref 指向的整棵外设子树，下游 --from-resolved 静默少生成符号。
+    entry_files = expand_entry_files([Path(p) for p in args.files])
+    validator = HardwareYamlValidator(entry_files, strict=args.strict)
     report = validator.validate()
 
     if args.dump_resolved:
-        dump_payload: Any
-        if len(validator.resolved_roots) == 1:
-            dump_payload = next(iter(validator.resolved_roots.values()))
-        else:
-            dump_payload = validator.resolved_roots
-        dump_yaml(Path(args.dump_resolved), dump_payload)
+        try:
+            dump_yaml(Path(args.dump_resolved), merge_resolved_roots(validator.resolved_roots))
+        except OSError as exc:
+            print(f"cannot write --dump-resolved {args.dump_resolved}: {exc}", file=sys.stderr)
+            return 3
 
     if args.json:
         print(json.dumps([d.as_dict() for d in report.diagnostics], ensure_ascii=False, indent=2))

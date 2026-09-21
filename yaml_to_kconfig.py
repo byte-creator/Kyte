@@ -33,10 +33,17 @@ except ModuleNotFoundError:  # pragma: no cover
     raise
 
 try:
-    from yaml_validator import HardwareYamlLoader, HardwareYamlValidator
+    from yaml_validator import (
+        HardwareYamlLoader,
+        HardwareYamlValidator,
+        expand_entry_files,
+        merge_resolved_roots,
+    )
 except ModuleNotFoundError:  # pragma: no cover
     HardwareYamlValidator = None  # type: ignore[assignment]
     HardwareYamlLoader = yaml.SafeLoader  # type: ignore[assignment]
+    expand_entry_files = None  # type: ignore[assignment]
+    merge_resolved_roots = None  # type: ignore[assignment]
 
 
 # Kconfig 符号只能包含大写字母、数字和下划线，并且不能以数字开头。
@@ -221,7 +228,9 @@ def assign_device_symbols(ctx: GenerationContext, name: str, node: dict[str, Any
     if isinstance(pref, dict):
         bus_name = infer_bus_name(pref)
         override_prefix = f"{prefix}_{bus_name.upper()}"
-        override_names = node.get("__override_fields") or []
+        # 只有真正写了 $override 的字段才需要占用 board 命名空间。空集合表示
+        # “一个都不要”，不能当成“不过滤”，否则未写 override 的板级设备会把整份
+        # 外设字段表复制成 BOARD_* 条目塞进 hw_kconfig_map.json。
         assign_field_map_symbols(
             ctx,
             pref.get("fields"),
@@ -229,7 +238,7 @@ def assign_device_symbols(ctx: GenerationContext, name: str, node: dict[str, Any
             override_prefix,
             "Kconfig.board",
             prefer_existing=True,
-            only_names=set(override_names) if override_names else set(),
+            only_names=device_override_names(node),
         )
 
 
@@ -275,7 +284,7 @@ def assign_field_map_symbols(
     if not isinstance(fields, dict):
         return
     for field_name, field in fields.items():
-        if only_names is not None and only_names and str(field_name) not in only_names:
+        if only_names is not None and str(field_name) not in only_names:
             continue
         if not isinstance(field, dict):
             continue
@@ -788,7 +797,7 @@ def emit_bus_overrides(ctx: GenerationContext, buf: KconfigBuffer, device_name: 
     base_path = f"/devices/{device_name}/bus_binding/peripheral_ref/fields"
     original_prefix = strip_suffix(str(pref.get("kconfig_symbol") or ""), "_ENABLE")
     original_field_symbols = find_original_peripheral_field_symbols(ctx, pref)
-    override_names = set(device.get("__override_fields") or [])
+    override_names = device_override_names(device)
     if not override_names:
         return
     override_ctx = EmitContext(
@@ -865,7 +874,14 @@ def condition_to_kconfig(ctx: GenerationContext, expr: str, current_path: str) -
         if isinstance(node, dict) and node.get("type") == "enum":
             opt_symbol = enum_option_symbol(symbol, raw_value)
             return opt_symbol if op == "==" else f"!{opt_symbol}"
-        return f"{symbol} {op} {raw_value}"
+        if re.fullmatch(r"(?:0[xX][0-9A-Fa-f]+|[0-9]+)", raw_value):
+            return f"{symbol} {op} {raw_value}"
+        if re.fullmatch(r"[A-Z][A-Z0-9_]*", raw_value):
+            # 全大写字面量按“另一个 Kconfig 符号”处理，其余都是字符串字面量，
+            # 必须重新加引号，否则 `== drv_gps` 会让整个 Kconfig 文件无法解析。
+            return f"{symbol} {op} {raw_value}"
+        escaped = raw_value.replace("\\", "\\\\").replace('"', '\\"')
+        return f'{symbol} {op} "{escaped}"'
 
     out = comp_re.sub(replace_comparison, out)
 
@@ -930,6 +946,21 @@ def get_peripheral_ref(device: dict[str, Any]) -> dict[str, Any] | None:
     if isinstance(bus_binding, dict) and isinstance(bus_binding.get("peripheral_ref"), dict):
         return bus_binding["peripheral_ref"]
     return None
+
+
+def device_override_names(device: dict[str, Any]) -> set[str]:
+    """板级设备在 bus_binding 上显式 $override 过的字段名集合。
+
+    直接跑 yaml_to_kconfig 时由 collect_raw_override_fields 从原始 YAML 收集；
+    --from-resolved 拿不到原始 YAML，就退回 validator 展开 $override 时留在
+    树上的标记。
+    """
+
+    names = device.get("__override_fields")
+    if not names:
+        pref = get_peripheral_ref(device)
+        names = pref.get("__board_override_fields") if isinstance(pref, dict) else None
+    return {str(name) for name in names or []}
 
 
 def should_emit_resource(resource: dict[str, Any]) -> bool:
@@ -1192,7 +1223,7 @@ def write_output_files(ctx: GenerationContext) -> None:
 
 
 def load_resolved_from_yaml(files: list[Path], *, strict: bool = False) -> dict[str, Any]:
-    if HardwareYamlValidator is None:
+    if HardwareYamlValidator is None or merge_resolved_roots is None:
         raise RuntimeError("Cannot import yaml_validator.py; put yaml_to_kconfig.py beside yaml_validator.py.")
 
     all_files = expand_entry_files(files)
@@ -1214,44 +1245,8 @@ def load_resolved_from_yaml(files: list[Path], *, strict: bool = False) -> dict[
 
     # 通常传一个入口文件即可，例如 boards.yaml。若 board.meta.mcu_ref 存在，
     # expand_entry_files 会自动把 MCU 外设文件加入，这样同时生成外设 Kconfig。
-    if len(validator.resolved_roots) == 1:
-        return next(iter(validator.resolved_roots.values()))
-
-    # 如果用户传多个入口文件，合并顶层 sections。后者同名键覆盖前者。
-    merged: dict[str, Any] = {"meta": {}, "peripherals": {}, "devices": {}, "templates": {}}
-    for root in validator.resolved_roots.values():
-        if not isinstance(root, dict):
-            continue
-        if isinstance(root.get("meta"), dict):
-            merged["meta"].update(root["meta"])
-        for key in ("peripherals", "devices", "templates"):
-            if isinstance(root.get(key), dict):
-                merged[key].update(root[key])
-    return merged
-
-
-def expand_entry_files(files: list[Path]) -> list[Path]:
-    """根据 board.meta.mcu_ref 自动补入 MCU 外设 YAML。
-
-    用户通常只会传 boards.yaml，但规范要求输出 Kconfig.uart/spi/i2c 等
-    外设文件。board 文件的 meta.mcu_ref 正好描述了 MCU 外设文件位置。
-    """
-
-    result: list[Path] = []
-    for file in files:
-        resolved = file.resolve()
-        if resolved not in result:
-            result.append(resolved)
-        try:
-            root = yaml.load(resolved.read_text(encoding="utf-8"), Loader=HardwareYamlLoader)
-        except Exception:
-            continue
-        meta = root.get("meta") if isinstance(root, dict) else None
-        if isinstance(meta, dict) and meta.get("mcu_ref"):
-            mcu_file = (resolved.parent / str(meta["mcu_ref"])).resolve()
-            if mcu_file.exists() and mcu_file not in result:
-                result.insert(0, mcu_file)
-    return result
+    # 多个入口文件时合并顶层 sections，后者同名键覆盖前者。
+    return merge_resolved_roots(validator.resolved_roots)
 
 
 def collect_raw_override_fields(files: list[Path]) -> dict[str, dict[str, Any]]:

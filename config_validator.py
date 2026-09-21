@@ -45,10 +45,17 @@ except ModuleNotFoundError:  # pragma: no cover
     raise
 
 try:
-    from yaml_validator import HardwareYamlLoader, HardwareYamlValidator
+    from yaml_validator import (
+        HardwareYamlLoader,
+        HardwareYamlValidator,
+        expand_entry_files,
+        merge_resolved_roots,
+    )
 except ModuleNotFoundError:  # pragma: no cover
     HardwareYamlLoader = yaml.SafeLoader  # type: ignore[assignment]
     HardwareYamlValidator = None  # type: ignore[assignment]
+    expand_entry_files = None  # type: ignore[assignment]
+    merge_resolved_roots = None  # type: ignore[assignment]
 
 
 CONTROL_KEYS = {"$extends", "$ref", "$override", "$strict", "$replace", "$merge"}
@@ -219,7 +226,7 @@ def load_resolved_tree(report: Report, *, resolved_path: Path | None, yaml_entri
         if HardwareYamlValidator is None:
             report.fatal("PostInputResolvedYamlExists", "无法导入 yaml_validator.py，不能从原始 YAML 生成 resolved。")
             return {}
-        validator = HardwareYamlValidator(expand_yaml_entries(yaml_entries))
+        validator = HardwareYamlValidator(expand_entry_files([Path(p) for p in yaml_entries]))
         validation_report = validator.validate()
         if validation_report.errors:
             first = validation_report.errors[0]
@@ -621,6 +628,20 @@ def check_enum_choices(
             continue
         options = item.options or []
         option_symbols = {enum_option_symbol(symbol, option): option for option in options}
+        for opt_symbol in option_symbols:
+            present = config_values.get(opt_symbol)
+            # A choice option that is present but not a clean y/n would be
+            # treated as "not selected" below, silently dropping the value.
+            if present is not None and not isinstance(present.value, bool):
+                report.error(
+                    "PostBoolValue",
+                    "enum choice 选项符号值必须为 y/n。",
+                    symbol=opt_symbol,
+                    yaml_path=item.yaml_path,
+                    actual=present.value,
+                    expected="bool",
+                    line=present.line,
+                )
         selected = [
             (opt_symbol, option)
             for opt_symbol, option in option_symbols.items()
@@ -758,17 +779,35 @@ def check_parent_enable_and_bus_select(
         # 了隐藏子配置，因此不需要报告“不会生效”的警告。
         if not is_effectively_enabled_or_set(value.value):
             continue
-        if not symbol.endswith("_ENABLE") and "_" in symbol:
-            parent = find_parent_enable(symbol, expected)
-            if parent and effective.get(parent) is False:
-                report.warning(
-                    "PostParentEnableSatisfied",
-                    "子符号出现在 .config 中，但父级 enable 为 n；该配置不会生效。",
-                    symbol=symbol,
-                    actual=value.value,
-                    expected=f"{parent}=y",
-                    line=value.line,
-                )
+        parent = find_enable_parent(symbol, expected)
+        if parent and effective.get(parent) is False:
+            report.error(
+                "PostParentEnableSatisfied",
+                "子符号出现在 .config 中，但父级 enable 为 n；该配置不会生效。",
+                symbol=symbol,
+                actual=value.value,
+                expected=f"{parent}=y",
+                line=value.line,
+            )
+
+
+def find_enable_parent(symbol: str, expected: dict[str, ExpectedSymbol]) -> str | None:
+    """Return the enable symbol that gates `symbol`, if there is one.
+
+    `find_parent_enable` rebuilds a parent name from a symbol prefix, which for
+    an `*_ENABLE` symbol resolves straight back to the symbol itself, so those
+    are resolved through the YAML path instead.
+    """
+
+    if symbol.endswith("_ENABLE"):
+        item = expected.get(symbol)
+        if item is None:
+            return None
+        owner = item.owner_enable_symbol or find_owner_enable_for_path(item.yaml_path, expected)
+        return owner if owner and owner != symbol else None
+    if "_" not in symbol:
+        return None
+    return find_parent_enable(symbol, expected)
 
 
 # ---------------------------------------------------------------------------
@@ -848,13 +887,60 @@ def parse_config_scalar(text: str) -> Any:
     if text in BOOL_FALSE:
         return False
     if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
-        return bytes(text[1:-1], "utf-8").decode("unicode_escape")
+        return unescape_config_string(text[1:-1])
     try:
         if text.lower().startswith("0x"):
             return int(text, 16)
         return int(text, 10)
     except ValueError:
         return text
+
+
+C_SIMPLE_ESCAPES = {
+    "a": "\a", "b": "\b", "t": "\t", "n": "\n", "v": "\v",
+    "f": "\f", "r": "\r", '"': '"', "'": "'", "\\": "\\",
+}
+
+
+def unescape_config_string(text: str) -> str:
+    """Expand C-style escapes in a quoted .config value.
+
+    Must not use the `unicode_escape` codec: it decodes UTF-8 bytes as
+    latin-1, so a value such as "é" would silently turn into "Ã©".
+    """
+
+    out: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char != "\\" or index + 1 >= length:
+            out.append(char)
+            index += 1
+            continue
+        follow = text[index + 1]
+        if follow in C_SIMPLE_ESCAPES:
+            out.append(C_SIMPLE_ESCAPES[follow])
+            index += 2
+            continue
+        if follow in "xuU":
+            width = 2 if follow == "x" else 4
+            digits = text[index + 2 : index + 2 + width]
+            if len(digits) == width:
+                try:
+                    code = int(digits, 16)
+                except ValueError:
+                    code = None
+                # Rejecting surrogates keeps a lone `\uD800` from producing a
+                # string that cannot be encoded to JSON or UTF-8 later on.
+                if code is not None and not (0xD800 <= code <= 0xDFFF):
+                    out.append(chr(code))
+                    index += 2 + width
+                    continue
+        # Unknown escape: keep it verbatim rather than guessing.
+        out.append(char)
+        index += 1
+    return "".join(out)
 
 
 def default_for_config(item: ExpectedSymbol) -> Any:
@@ -1127,44 +1213,6 @@ def contains_control_key(value: Any) -> bool:
     return False
 
 
-def merge_resolved_roots(roots: dict[str, Any]) -> dict[str, Any]:
-    merged: dict[str, Any] = {"meta": {}, "peripherals": {}, "devices": {}, "templates": {}}
-    for root in roots.values():
-        if not isinstance(root, dict):
-            continue
-        if isinstance(root.get("meta"), dict):
-            merged["meta"].update(root["meta"])
-        for key in ("peripherals", "devices", "templates"):
-            if isinstance(root.get(key), dict):
-                merged[key].update(root[key])
-    return merged
-
-
-def expand_yaml_entries(entries: list[Path]) -> list[Path]:
-    """补齐 board.meta.mcu_ref 指向的 MCU YAML。
-
-    Kconfig 生成器支持只传 boards.yaml 自动带上 stm32f407.yaml。事后校验也
-    必须采用同样入口扩展，否则 hw_kconfig_map.json 里 MCU 外设路径会在
-    resolved 树中找不到。
-    """
-
-    result: list[Path] = []
-    for entry in entries:
-        file = entry.resolve()
-        if file not in result:
-            result.append(file)
-        try:
-            root = yaml.load(file.read_text(encoding="utf-8"), Loader=HardwareYamlLoader)
-        except Exception:
-            continue
-        meta = root.get("meta") if isinstance(root, dict) else None
-        if isinstance(meta, dict) and meta.get("mcu_ref"):
-            mcu_file = (file.parent / str(meta["mcu_ref"])).resolve()
-            if mcu_file.exists() and mcu_file not in result:
-                result.insert(0, mcu_file)
-    return result
-
-
 def parent_pin_path(path: str) -> str:
     """把虚拟 pin part 路径还原到真实 pin 字段路径。
 
@@ -1181,7 +1229,26 @@ def parent_pin_path(path: str) -> str:
 
 
 def escape_c_string(value: str) -> str:
-    return str(value).replace("\\", "\\\\").replace('"', '\\"')
+    out: list[str] = []
+    for char in str(value):
+        code = ord(char)
+        if char == "\\":
+            out.append("\\\\")
+        elif char == '"':
+            out.append('\\"')
+        elif char == "\n":
+            out.append("\\n")
+        elif char == "\r":
+            out.append("\\r")
+        elif char == "\t":
+            out.append("\\t")
+        elif code < 0x20 or code == 0x7F:
+            # An unescaped control byte inside a "..." would terminate the
+            # #define and make hw_config.h invalid C.
+            out.append(f"\\x{code:02x}")
+        else:
+            out.append(char)
+    return "".join(out)
 
 
 def supports_color() -> bool:
