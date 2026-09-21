@@ -266,6 +266,75 @@ devices:
         self.assertEqual(proc.returncode, 1, combined)
 
 
+class TestOverriddenPeripheralRefIsValidated(unittest.TestCase):
+    """`bus_binding.peripheral_ref` was only checked for `meta.kind`, so an
+    `$override` that produced an illegal `presence` or an out-of-range `default`
+    passed with "0 errors" and blew up later in the generator."""
+
+    HEAD = """
+$type: standalone
+templates:
+  base_dev:
+    meta: {kind: board_device}
+    presence: optional
+    configurable: true
+    default: disabled
+peripherals:
+  uart1:
+    meta: {kind: uart}
+    presence: optional
+    configurable: true
+    default: disabled
+    fields:
+      baud:
+        type: int
+        presence: @PRESENCE@
+        configurable: true
+        default: 1
+        range: [0, 7]
+devices:
+  gps:
+    $extends: "#/templates/base_dev"
+    meta: {kind: uart_device}
+    presence: optional
+    configurable: true
+    default: disabled
+    bus_binding:
+      peripheral_ref:
+        $ref: "#/peripherals/uart1"
+@OVERRIDE@
+"""
+
+    OVERRIDE = """        $override:
+          baud:
+            default: 500
+"""
+
+    def _run(self, presence: str = "always", override: str = "") -> tuple[int, str]:
+        text = self.HEAD.replace("@PRESENCE@", presence).replace("@OVERRIDE@", override)
+        path = write_fixture("pref.yaml", text)
+        proc = run_validator(path)
+        return proc.returncode, proc.stdout + proc.stderr
+
+    def test_out_of_range_override_is_reported(self) -> None:
+        code, output = self._run(override=self.OVERRIDE)
+        self.assertEqual(code, 1, output)
+        self.assertIn("/devices/gps/bus_binding/peripheral_ref/fields/baud/default", output)
+
+    def test_illegal_presence_from_override_is_reported(self) -> None:
+        code, output = self._run(presence="bogus", override=self.OVERRIDE)
+        self.assertEqual(code, 1, output)
+        self.assertIn("PR001", output)
+
+    def test_unreferenced_violation_is_not_reported_twice(self) -> None:
+        # Without $override the expanded node is a verbatim copy of the
+        # peripheral, which is already checked at its own canonical path.
+        code, output = self._run(presence="bogus")
+        self.assertEqual(code, 1, output)
+        self.assertEqual(output.count("PR001"), 1, output)
+        self.assertIn("/peripherals/uart1/fields/baud/presence", output)
+
+
 class TestOverrideCanTargetResources(unittest.TestCase):
     """`$override` only looked inside `fields:`, so overriding a peripheral
     resource raised O005 even though the name exists in the expanded target."""

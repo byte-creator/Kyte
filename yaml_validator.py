@@ -1403,7 +1403,8 @@ class HardwareYamlValidator:
                             current_fields=resource["fields"],
                         )
         if is_mapping(node.get("bus_binding")):
-            self._validate_resolved_bus_binding(file, node["bus_binding"], yaml_path_join(path, "bus_binding"))
+            self._validate_resolved_bus_binding(file, root, node["bus_binding"],
+                                                yaml_path_join(path, "bus_binding"))
 
     def _validate_resolved_field_map(
             self,
@@ -1493,7 +1494,13 @@ class HardwareYamlValidator:
                                   f"Condition reference '{field_name}.default' at {path} has no resolvable default.",
                                   file, yaml_path_join(path, "condition"))
 
-    def _validate_resolved_bus_binding(self, file: Path, node: dict[str, Any], path: str) -> None:
+    def _validate_resolved_bus_binding(
+            self,
+            file: Path,
+            root: dict[str, Any],
+            node: dict[str, Any],
+            path: str,
+    ) -> None:
         pref = node.get("peripheral_ref")
         if pref is None:
             return
@@ -1507,6 +1514,13 @@ class HardwareYamlValidator:
         if not (is_mapping(pref.get("meta")) and pref["meta"].get("kind")):
             self.report.error("B005", f"bus_binding.peripheral_ref at {path} must resolve to a peripheral instance.",
                               file, yaml_path_join(path, "peripheral_ref"))
+            return
+        # $override 之后这里才是一份独立节点：没覆写时它是被引用外设的逐字副本，
+        # 已经在自己的路径下校验过，再查只会产出重复诊断。覆写过则必须按本路径
+        # 重查，否则被覆写出来的非法 presence、越界 default 会静默通过。
+        if pref.get("__board_override_fields"):
+            self._validate_resolved_node(file, root, "bus_binding", "", pref,
+                                         yaml_path_join(path, "peripheral_ref"))
 
     def _is_template_bus_ref_placeholder(self, path: str, node: dict[str, Any], key: str) -> bool:
         if not path.startswith("/templates/") or not path.endswith("/bus_binding/peripheral_ref"):
