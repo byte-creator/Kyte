@@ -3,8 +3,8 @@
 硬件描述 YAML 前置校验器。
 
 这份代码对应两份规范：
-  - YAML描述规范.md
-  - YAML前置校验规范.md
+  - docs/yaml-format.md
+  - docs/yaml-validation.md
 
 校验器按三个阶段工作：
   1. Raw      ：只看原始 YAML，检查文件结构、字段形态、局部类型。
@@ -25,8 +25,13 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Iterable
+
+if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 try:
     import yaml
@@ -297,11 +302,12 @@ def normalize_ref(
             raise ValueError(raw)
         target_file = current_file.resolve()
     else:
-        if os.path.isabs(file_part):
+        relative_path = PureWindowsPath(file_part)
+        if relative_path.anchor:
             raise ValueError(raw)
-        target_file = (current_file.parent / file_part).resolve()
-        if not target_file.exists():
-            basename = Path(file_part).name
+        target_file = (current_file.parent / relative_path.as_posix()).resolve()
+        if relative_path.name and not target_file.exists():
+            basename = relative_path.name
             alias_name = (file_aliases or {}).get(basename, basename)
             same_dir_candidate = (current_file.parent / alias_name).resolve()
             if same_dir_candidate.exists():
@@ -577,6 +583,15 @@ class HardwareYamlValidator:
             code = "E001" if kind == "$extends" else "R001"
             self.report.error(code, f"{kind} at {path} must be a string.", file, yaml_path_join(path, kind))
             return
+        file_part, separator, _ = value.partition("#")
+        if separator and PureWindowsPath(file_part).anchor:
+            self.report.error(
+                "E003" if kind == "$extends" else "R003",
+                f"{kind} at {path} must use a relative file path.",
+                file,
+                yaml_path_join(path, kind),
+            )
+            return
         try:
             target = normalize_ref(value, file, file_aliases=self.file_aliases)
         except ValueError:
@@ -595,14 +610,6 @@ class HardwareYamlValidator:
                     yaml_path_join(path, "$ref"),
                 )
             return
-        file_part = value.split("#", 1)[0]
-        if file_part and os.path.isabs(file_part):
-            self.report.error(
-                "E003" if kind == "$extends" else "R003",
-                f"{kind} at {path} must use a relative file path.",
-                file,
-                yaml_path_join(path, kind),
-            )
         if target.file.exists():
             try:
                 self.cache.load(target.file)
@@ -1296,9 +1303,15 @@ class HardwareYamlValidator:
                         merged[key] = copy.deepcopy(value)
                     self._apply_options_merge(file, override_path, merged, parent_field, override,
                                               strict_override=strict)
-                    container[field_name] = merged
                 else:
-                    container[field_name] = copy.deepcopy(override)
+                    merged = copy.deepcopy(override)
+                # 区分覆写显式声明的符号与继承自外设的符号。
+                merged.pop("__override_kconfig_symbol", None)
+                if override.get("kconfig_symbol"):
+                    merged["__override_kconfig_symbol"] = override["kconfig_symbol"]
+                if is_mapping(parent_field) and parent_field.get("kconfig_symbol"):
+                    merged.setdefault("__original_kconfig_symbol", parent_field["kconfig_symbol"])
+                container[field_name] = merged
             elif field_name in target:
                 parent_value = target[field_name]
                 if is_mapping(parent_value):
@@ -1707,7 +1720,7 @@ def option_compatible(ftype: Any, option: Any, default: Any) -> bool:
 
 def dump_yaml(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8", newline="\n")
 
 
 def expand_entry_files(files: list[Path]) -> list[Path]:
@@ -1730,7 +1743,10 @@ def expand_entry_files(files: list[Path]) -> list[Path]:
             continue
         meta = root.get("meta") if isinstance(root, dict) else None
         if isinstance(meta, dict) and meta.get("mcu_ref"):
-            mcu_file = (resolved.parent / str(meta["mcu_ref"])).resolve()
+            mcu_ref = str(meta["mcu_ref"])
+            relative_path = PureWindowsPath(mcu_ref)
+            mcu_path = mcu_ref if relative_path.anchor else relative_path.as_posix()
+            mcu_file = (resolved.parent / mcu_path).resolve()
             if mcu_file.exists() and mcu_file not in result:
                 result.insert(0, mcu_file)
     return result

@@ -43,7 +43,7 @@ def run_validator(path: Path, *extra: str) -> subprocess.CompletedProcess[str]:
         [sys.executable, str(REPO_ROOT / "yaml_validator.py"), str(path), *extra],
         cwd=path.parent,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=120,
     )
 
@@ -53,9 +53,64 @@ def run_generator(path: Path, out_dir: Path, *extra: str) -> subprocess.Complete
         [sys.executable, str(REPO_ROOT / "yaml_to_kconfig.py"), str(path), "-o", str(out_dir), *extra],
         cwd=path.parent,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=120,
     )
+
+
+class TestPortableInputAndOutputPaths(unittest.TestCase):
+    def test_relative_references_accept_both_path_separators(self) -> None:
+        from yaml_validator import expand_entry_files, normalize_ref
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            mcu = root / "mcu files" / "芯片.yaml"
+            mcu.parent.mkdir()
+            mcu.touch()
+            board = root / "board.yaml"
+            board.write_text("meta:\n  mcu_ref: 'mcu files\\芯片.yaml'\n", encoding="utf-8")
+            for path in ("mcu files/芯片.yaml", "mcu files\\芯片.yaml"):
+                with self.subTest(path=path):
+                    target = normalize_ref(f"{path}#/peripherals/uart1", board)
+                    self.assertEqual(target.file, mcu)
+                    self.assertEqual(target.yaml_path, "/peripherals/uart1")
+            self.assertEqual(expand_entry_files([board]), [mcu, board])
+
+    def test_references_reject_anchored_paths_on_any_host(self) -> None:
+        from yaml_validator import normalize_ref
+
+        for path in ("/mcu.yaml", "C:/mcu.yaml", "C:mcu.yaml", r"\mcu.yaml", r"\\server\share\mcu.yaml"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                normalize_ref(f"{path}#/peripherals/uart1", BOARDS_YAML)
+
+    def test_peripheral_kind_board_keeps_both_output_files(self) -> None:
+        from yaml_to_kconfig import generate_kconfig
+
+        definition = {"presence": "optional", "configurable": True, "default": "disabled"}
+        tree = {
+            "peripherals": {"board1": {**definition, "meta": {"kind": "board"}}},
+            "devices": {"dev": {**definition, "meta": {"kind": "device"}}},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            result = generate_kconfig(tree, out)
+            top = (out / "Kconfig").read_text(encoding="utf-8")
+            for symbol in ("MCU_BOARD1_ENABLE", "BOARD_DEV_ENABLE"):
+                with self.subTest(symbol=symbol):
+                    file_name = result.symbol_map[symbol]["file"]
+                    self.assertIn(f'source "{file_name}"', top)
+                    self.assertIn(f"config {symbol}", (out / file_name).read_text(encoding="utf-8"))
+
+    def test_nonportable_kind_reports_error_before_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "resolved.yaml"
+            source.write_text('peripherals: {uart1: {meta: {kind: "bad:name"}}}\n', encoding="utf-8")
+            output = root / "output"
+            proc = run_generator(source, output, "--from-resolved")
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("meta.kind 'bad:name' cannot be used in a Kconfig filename", proc.stderr)
+            self.assertFalse(output.exists())
 
 
 class TestNoGlobalPyYamlMutation(unittest.TestCase):
@@ -196,21 +251,40 @@ devices:
         self.assertNotIn("== drv_gps\n", text)
 
     @unittest.skipUnless(HAVE_KCONFIGLIB, "kconfiglib not installed")
-    def test_reference_output_parses_with_kconfiglib(self) -> None:
-        work = Path(tempfile.mkdtemp(prefix="kyte-kconf-"))
-        proc = run_generator(BOARDS_YAML, work, "--strict")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        # The generated Kconfig sources its siblings by bare relative name, so
-        # it only resolves from inside the output directory.
-        previous = os.getcwd()
-        os.chdir(work)
-        try:
-            with contextlib.redirect_stderr(io.StringIO()) as captured:
-                parsed = kconfiglib.Kconfig()
-        finally:
-            os.chdir(previous)
-        self.assertTrue(parsed.defined_syms)
-        self.assertEqual(captured.getvalue().strip(), "", "kconfiglib reported warnings")
+    def test_reference_config_generated_by_kconfiglib_validates_and_exports(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="kyte 硬件配置 ") as directory:
+            work = Path(directory)
+            proc = run_generator(BOARDS_YAML, work, "--strict")
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            # The generated Kconfig sources its siblings by bare relative name.
+            previous = os.getcwd()
+            os.chdir(work)
+            try:
+                with contextlib.redirect_stderr(io.StringIO()) as captured:
+                    parsed = kconfiglib.Kconfig()
+                    parsed.write_config()
+            finally:
+                os.chdir(previous)
+            self.assertTrue(parsed.defined_syms)
+            self.assertEqual(captured.getvalue().strip(), "", "kconfiglib reported warnings")
+
+            export = work / "导出"
+            proc = subprocess.run(
+                [
+                    sys.executable, str(REPO_ROOT / "config_validator.py"), str(work / ".config"),
+                    "--map", str(work / "hw_kconfig_map.json"), "--yaml-entry", str(BOARDS_YAML),
+                    "-o", str(export),
+                ],
+                cwd=work,
+                capture_output=True,
+                encoding="utf-8",
+                timeout=120,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual({path.name for path in export.iterdir()}, {"hw_config.h", "hw_config.json", "hw_config.cmake"})
+            for path in export.iterdir():
+                with self.subTest(file=path.name):
+                    self.assertNotIn(b"\r\n", path.read_bytes())
 
 
 class TestTemplatePlaceholdersDoNotDisableChecks(unittest.TestCase):
@@ -414,7 +488,7 @@ devices:
             ],
             cwd=self.work,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=120,
         )
         combined = proc.stdout + proc.stderr
@@ -629,7 +703,7 @@ class TestParentEnableChecks(unittest.TestCase):
                 "-o", str(out_dir),
             ],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=120,
         )
         return proc.returncode, proc.stdout + proc.stderr, out_dir

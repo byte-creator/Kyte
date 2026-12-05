@@ -3,7 +3,7 @@
 """
 .config 事后校验与导出工具。
 
-本工具对应《.config验证规范.md》：
+本工具对应 docs/config-validation.md 中的规则：
 1. 读取 menuconfig 生成的 .config。
 2. 读取 hw_kconfig_map.json，并结合 resolved YAML 字典树恢复每个符号的语义。
 3. 校验 .config 是否违反 YAML 硬件描述约束。
@@ -31,12 +31,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-if hasattr(sys.stdout, "reconfigure"):
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 try:
     import yaml
@@ -837,9 +835,9 @@ def write_exports(output_dir: Path, effective: dict[str, Any], expected: dict[st
         for symbol, value in sorted(effective.items())
     }
 
-    json_path.write_text(json.dumps(export_data, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    header_path.write_text(render_c_header(effective, expected), encoding="utf-8")
-    cmake_path.write_text(render_cmake(effective), encoding="utf-8")
+    json_path.write_text(json.dumps(export_data, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    header_path.write_text(render_c_header(effective, expected), encoding="utf-8", newline="\n")
+    cmake_path.write_text(render_cmake(effective), encoding="utf-8", newline="\n")
     return [json_path, header_path, cmake_path]
 
 
@@ -1320,7 +1318,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.json_report:
         data = [diag.__dict__ for diag in result.report.diagnostics]
-        Path(args.json_report).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        Path(args.json_report).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
     if result.report.ok():
         print(f"Generated export files in {Path(args.output_dir).resolve()}")

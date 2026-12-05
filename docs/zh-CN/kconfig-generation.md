@@ -1,3 +1,7 @@
+# YAML 转 Kconfig 规范
+
+[English guide](../kconfig-generation.md) · **简体中文**
+
 # 1. 生成流程总览
 
 输入是 Phase 0~5 已处理完成的 Python 字典树，记为 `resolved_hw`。此时假定：
@@ -943,7 +947,7 @@ source "Kconfig.board"
 
 ## 9.2 外设文件结构
 
-按 `meta.kind` 分组。
+按 `meta.kind` 分组。外设文件名为 `Kconfig.<kind>`，其中 `kind` 转为小写。`board` 类外设使用 `Kconfig-peripheral.board`，`Kconfig.board` 用于板级设备。外设 `kind` 中的字符须符合 Windows 文件名及 Kconfig `source` 路径的要求。
 
 ```
 menu "UART Configuration"

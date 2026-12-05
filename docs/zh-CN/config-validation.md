@@ -1,3 +1,7 @@
+# .config 验证规范
+
+[English guide](../config-validation.md) · **简体中文**
+
 # 1. 目标与边界
 
 `.config` 事后校验用于在 `menuconfig` 生成配置后，验证最终配置是否仍符合原始硬件 YAML 描述经解析、继承、引用、覆写后的约束。
@@ -9,7 +13,7 @@
 - 捕获 Kconfig 难以完整表达的跨字段、跨外设、板级覆写、资源绑定等约束。
 - 验证 `.config` 中的符号集合、值、依赖关系与完全展开后的 YAML 中间表示一致。
 
-本规范不重新定义 YAML 语义，只基于《[YAML描述规范.md](http://xn--yaml-807hs11n14je5l.md/)》和《[YAML转Kconfig规范.md](http://xn--yamlkconfig-sk14ag00d88r.md/)》中已经定义的：
+本规范沿用以下语义和生成规则。 [YAML 描述规范](yaml-format.md) · [YAML 转 Kconfig 规范](kconfig-generation.md)
 
 - `presence / configurable / default` 三元语义
 - `type / options / range`

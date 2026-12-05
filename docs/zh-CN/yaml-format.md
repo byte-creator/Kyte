@@ -1,3 +1,7 @@
+# YAML 描述规范
+
+[English guide](../yaml-format.md) · **简体中文**
+
 **适用范围：** MCU 内部外设 + 板级外部设备的统一描述，用于驱动 Python 解析器自动生成 Kconfig 配置菜单。
 
 ---
@@ -555,7 +559,7 @@ devices:       # 区段3：板上设备（$ref 指向本文件内路径 "#/perip
 
 ## 跨文件引用路径规则
 
-- 所有路径均为**相对于当前文件**的相对路径
+- `$ref` 和 `$extends` 的文件部分使用**相对于当前文件**的相对路径。支持 `/` 和 `\` 作为文件路径分隔符；建议使用 `/` 编写共享配置。
 - `#/` 后的 YAML 路径用 `/` 分隔层级，等同于 jq 的 `.key1.key2`
 - 解析器从项目根目录（包含 `hw_project.yaml` 的目录）启动，支持路径标准化
 
@@ -1096,8 +1100,10 @@ Kconfig（顶层，由构建系统 source）
      所有 presence 校验已通过
      树中带 __ 前缀的是展开阶段写入的内部出处键，不属于用户可书写字段：
        __ref_source             引用目标在树内的路径，供 select 按符号表反查
-       __board_override_fields  该 bus_binding 显式 $override 过的字段名集合
-     两者只增不改，请勿重命名或删除，否则下游会退回旧的推导失败行为
+       __board_override_fields    该 bus_binding 显式 $override 过的字段名集合
+       __override_kconfig_symbol  覆写字段显式声明的 Kconfig 符号
+       __original_kconfig_symbol  应用覆写前的原字段符号，用于生成来源注释
+     请在传给下游的中间表示中保留这些键，确保生成器能恢复引用与覆写的语义
      用途：供开发者审查合并结果，排查继承歧义
 
 7.3  生成 hw_kconfig_map.json（可选，IDE 集成用）

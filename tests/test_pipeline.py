@@ -10,9 +10,10 @@ artifacts are shared read-only by every test class.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
-import contextlib
+import os
 import re
 import shutil
 import subprocess
@@ -33,7 +34,8 @@ def run_tool(script: str, *argv: str) -> subprocess.CompletedProcess[str]:
         [sys.executable, str(REPO_ROOT / script), *argv],
         cwd=REPO_ROOT,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        env={**os.environ, "PYTHONIOENCODING": "ascii"},
         timeout=120,
     )
 
@@ -124,6 +126,13 @@ class TestValidation(GeneratedOutputTest):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIsInstance(json.loads(proc.stdout), list)
 
+    def test_json_diagnostic_preserves_unicode_path(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "不存在.yaml"
+            proc = run_tool("yaml_validator.py", "--json", str(missing))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)[0]["file"], str(missing.resolve()))
+
     def test_resolved_dump_survives_roundtrip(self) -> None:
         self.assertTrue(
             self.a.roundtrip_equal,
@@ -197,48 +206,36 @@ class TestKconfigStructure(GeneratedOutputTest):
         self.assertFalse(bad, f"choice blocks with <2 options ending at lines: {bad}")
 
 
-class TestDocumentedTwoStepPipeline(GeneratedOutputTest):
-    """README documents `--dump-resolved` as emitting the fully expanded tree and
-    `--from-resolved` as an equivalent generator entry point, so the two routes
-    must not disagree about which symbols exist."""
-
+class TestDocumentedTwoStepPipeline(unittest.TestCase):
     def test_dump_then_from_resolved_matches_direct_generation(self) -> None:
-        work = Path(tempfile.mkdtemp(prefix="kyte-twostep-"))
-        resolved = work / "hw_resolved.yaml"
+        with tempfile.TemporaryDirectory(prefix="kyte 硬件配置 ") as directory:
+            work = Path(directory)
+            resolved = work / "hw_resolved.yaml"
+            one_step = work / "one-step"
+            two_step = work / "two-step"
 
-        dumped = run_tool(
-            "yaml_validator.py", str(BOARDS_YAML), "--dump-resolved", str(resolved)
-        )
-        self.assertEqual(dumped.returncode, 0, dumped.stdout + dumped.stderr)
+            dumped = run_tool(
+                "yaml_validator.py", str(BOARDS_YAML), "--dump-resolved", str(resolved)
+            )
+            self.assertEqual(dumped.returncode, 0, dumped.stdout + dumped.stderr)
+            self.assertNotIn(b"\r\n", resolved.read_bytes())
 
-        via_resolved = run_tool(
-            "yaml_to_kconfig.py", str(resolved), "--from-resolved",
-            "-o", str(work / "two-step"),
-        )
-        direct = run_tool(
-            "yaml_to_kconfig.py", str(BOARDS_YAML), "-o", str(work / "one-step")
-        )
-        self.assertEqual(via_resolved.returncode, 0, via_resolved.stdout + via_resolved.stderr)
-        self.assertEqual(direct.returncode, 0, direct.stdout + direct.stderr)
+            via_resolved = run_tool(
+                "yaml_to_kconfig.py", str(resolved), "--from-resolved", "-o", str(two_step)
+            )
+            direct = run_tool("yaml_to_kconfig.py", str(BOARDS_YAML), "-o", str(one_step))
+            self.assertEqual(via_resolved.returncode, 0, via_resolved.stdout + via_resolved.stderr)
+            self.assertEqual(direct.returncode, 0, direct.stdout + direct.stderr)
+            self.assertIn(str(one_step.resolve()), direct.stdout)
 
-        def symbols(path: Path) -> set[str]:
-            return set(json.loads((path / "hw_kconfig_map.json").read_text(encoding="utf-8")))
-
-        two_step = symbols(work / "two-step")
-        one_step = symbols(work / "one-step")
-        shutil.rmtree(work, ignore_errors=True)
-        # Known residual: boards.yaml:90 renames the overridden field with its
-        # own `kconfig_symbol`. The direct route applies that rename; the
-        # resolved tree carries the overridden field names but not the rename,
-        # so the same field surfaces under its default symbol name. Any *new*
-        # divergence fails here.
-        known = {"BOARD_GPS_UART_BAUD_RATE", "BOARD_GPS_MODULE_UART_BAUD_RATE"}
-        divergent = (one_step ^ two_step) - known
-        self.assertFalse(
-            divergent,
-            "--from-resolved and direct generation disagree on symbols: "
-            f"{sorted(divergent)[:8]}",
-        )
+            self.assertEqual({p.name for p in two_step.iterdir()}, {p.name for p in one_step.iterdir()})
+            for path in sorted(one_step.iterdir()):
+                with self.subTest(file=path.name):
+                    self.assertEqual((two_step / path.name).read_bytes(), path.read_bytes())
+                    self.assertNotIn(b"\r\n", path.read_bytes())
+            symbols = json.loads((one_step / "hw_kconfig_map.json").read_text(encoding="utf-8"))
+            self.assertIn("BOARD_GPS_UART_BAUD_RATE", symbols)
+            self.assertNotIn("BOARD_GPS_MODULE_UART_BAUD_RATE", symbols)
 
 
 class TestSymbolMapConsistency(GeneratedOutputTest):

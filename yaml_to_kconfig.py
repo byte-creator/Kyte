@@ -26,6 +26,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
 try:
     import yaml
 except ModuleNotFoundError:  # pragma: no cover
@@ -34,14 +39,12 @@ except ModuleNotFoundError:  # pragma: no cover
 
 try:
     from yaml_validator import (
-        HardwareYamlLoader,
         HardwareYamlValidator,
         expand_entry_files,
         merge_resolved_roots,
     )
 except ModuleNotFoundError:  # pragma: no cover
     HardwareYamlValidator = None  # type: ignore[assignment]
-    HardwareYamlLoader = yaml.SafeLoader  # type: ignore[assignment]
     expand_entry_files = None  # type: ignore[assignment]
     merge_resolved_roots = None  # type: ignore[assignment]
 
@@ -49,6 +52,7 @@ except ModuleNotFoundError:  # pragma: no cover
 # Kconfig 符号只能包含大写字母、数字和下划线，并且不能以数字开头。
 KCONFIG_SYMBOL_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 PERIPHERAL_NAME_RE = re.compile(r"^([a-z][a-z0-9]*?)([0-9]+)$")
+INVALID_KIND_FILENAME_RE = re.compile(r'[\x00-\x1f<>:"/\\|?*\[\]$]')
 
 
 @dataclass
@@ -206,11 +210,12 @@ def assign_all_symbols(ctx: GenerationContext) -> None:
 def assign_peripheral_symbols(ctx: GenerationContext, name: str, node: dict[str, Any]) -> None:
     path = f"/peripherals/{name}"
     symbol = node.get("kconfig_symbol") or f"{ctx.mcu_family}_{name.upper()}_ENABLE"
-    ctx.register_symbol(path, symbol, node, file_for_kind(node))
+    file_name = file_for_kind(kind_of(node))
+    ctx.register_symbol(path, symbol, node, file_name)
 
     prefix = strip_suffix(ctx.symbol_by_path[path], "_ENABLE")
-    assign_field_map_symbols(ctx, node.get("fields"), f"{path}/fields", prefix, file_for_kind(node))
-    assign_resource_symbols(ctx, node.get("resources"), f"{path}/resources", prefix, file_for_kind(node))
+    assign_field_map_symbols(ctx, node.get("fields"), f"{path}/fields", prefix, file_name)
+    assign_resource_symbols(ctx, node.get("resources"), f"{path}/resources", prefix, file_name)
 
 
 def assign_device_symbols(ctx: GenerationContext, name: str, node: dict[str, Any]) -> None:
@@ -292,16 +297,8 @@ def assign_field_map_symbols(
             continue
         path = f"{base_path}/{field_name}"
 
-        # prefer_existing 用于 bus override：如果展开后的外设字段保留了原始
-        # kconfig_symbol，我们不能继续使用 STM32F4_UART1_BAUD_RATE，否则会污染
-        # 全局外设符号；这里强制使用 BOARD_* 命名空间。
+        # 板级覆写只使用显式声明的符号，继承来的外设符号仍属于全局外设。
         if prefer_existing:
-            # 只有 board override 命名空间会走这里。
-            # 注意：$override 展开后，字段可能继承了外设原始 kconfig_symbol，
-            # 例如 STM32F4_UART1_DATA_BITS。这个符号不能用于板级 override，
-            # 否则会和全局外设字段冲突。只有原始 $override 块里显式写过
-            # kconfig_symbol 时，attach_override_field_metadata 才会放入
-            # __override_kconfig_symbol。
             symbol = field.get("__override_kconfig_symbol") or f"{prefix}_{str(field_name).upper()}"
         else:
             symbol = field.get("kconfig_symbol") or f"{prefix}_{str(field_name).upper()}"
@@ -338,7 +335,7 @@ def emit_all_files(ctx: GenerationContext) -> None:
             grouped.setdefault(kind_of(node), []).append((str(name), node))
 
     for kind, items in grouped.items():
-        file_name = f"Kconfig.{kind}"
+        file_name = file_for_kind(kind)
         ctx.files[file_name] = emit_peripheral_file(ctx, kind, items).text()
 
     devices = ctx.root.get("devices")
@@ -379,7 +376,7 @@ def emit_peripheral(ctx: GenerationContext, buf: KconfigBuffer, name: str, node:
     ectx = EmitContext(
         owner_name=name,
         owner_symbol=symbol,
-        file_name=file_for_kind(node),
+        file_name=file_for_kind(kind_of(node)),
         path=path,
         depends=[symbol],
         scope="peripheral",
@@ -956,12 +953,7 @@ def get_peripheral_ref(device: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def device_override_names(device: dict[str, Any]) -> set[str]:
-    """板级设备在 bus_binding 上显式 $override 过的字段名集合。
-
-    直接跑 yaml_to_kconfig 时由 collect_raw_override_fields 从原始 YAML 收集；
-    --from-resolved 拿不到原始 YAML，就退回 validator 展开 $override 时留在
-    树上的标记。
-    """
+    """板级设备在 bus_binding 上显式 $override 过的字段名集合。"""
 
     names = device.get("__override_fields")
     if not names:
@@ -1115,8 +1107,12 @@ def kind_of(node: dict[str, Any]) -> str:
     return "misc"
 
 
-def file_for_kind(node: dict[str, Any]) -> str:
-    return f"Kconfig.{kind_of(node)}"
+def file_for_kind(kind: str) -> str:
+    if INVALID_KIND_FILENAME_RE.search(kind) or kind.endswith((" ", ".")):
+        raise ValueError(f"Peripheral meta.kind {kind!r} cannot be used in a Kconfig filename.")
+    if kind == "board":
+        return "Kconfig-peripheral.board"
+    return f"Kconfig.{kind}"
 
 
 def default_is_enabled(value: Any) -> bool:
@@ -1208,7 +1204,7 @@ def write_output_files(ctx: GenerationContext) -> None:
         if old == content:
             unchanged.append(path)
         else:
-            path.write_text(content, encoding="utf-8")
+            path.write_text(content, encoding="utf-8", newline="\n")
             written.append(path)
 
     map_path = ctx.output_dir / "hw_kconfig_map.json"
@@ -1217,7 +1213,7 @@ def write_output_files(ctx: GenerationContext) -> None:
     if old_map == map_content:
         unchanged.append(map_path)
     else:
-        map_path.write_text(map_content, encoding="utf-8")
+        map_path.write_text(map_content, encoding="utf-8", newline="\n")
         written.append(map_path)
 
     ctx.files_written = written
@@ -1241,66 +1237,10 @@ def load_resolved_from_yaml(files: list[Path], *, strict: bool = False) -> dict[
             print(diag.format(), file=sys.stderr)
         raise SystemExit(1)
 
-    # 把原始 $override 字段名记录下来。Phase 0~5 展开后，peripheral_ref
-    # 里会变成完整外设节点；如果不记录原始 override 列表，生成器无法区分
-    # 哪些字段是真正需要生成 BOARD_* override 条目的。
-    override_fields = collect_raw_override_fields(all_files)
-
-    for root in validator.resolved_roots.values():
-        if isinstance(root, dict):
-            attach_override_field_metadata(root, override_fields)
-
     # 通常传一个入口文件即可，例如 boards.yaml。若 board.meta.mcu_ref 存在，
     # expand_entry_files 会自动把 MCU 外设文件加入，这样同时生成外设 Kconfig。
     # 多个入口文件时合并顶层 sections，后者同名键覆盖前者。
     return merge_resolved_roots(validator.resolved_roots)
-
-
-def collect_raw_override_fields(files: list[Path]) -> dict[str, dict[str, Any]]:
-    """从原始 YAML 中收集每个设备声明过的 $override 字段名。"""
-
-    out: dict[str, dict[str, Any]] = {}
-    for file in files:
-        try:
-            root = yaml.load(file.read_text(encoding="utf-8"), Loader=HardwareYamlLoader)
-        except Exception:
-            continue
-        devices = root.get("devices") if isinstance(root, dict) else None
-        if not isinstance(devices, dict):
-            continue
-        for device_name, device in devices.items():
-            if not isinstance(device, dict):
-                continue
-            pref = get_peripheral_ref(device)
-            override = pref.get("$override") if isinstance(pref, dict) else None
-            if isinstance(override, dict):
-                out[str(device_name)] = {
-                    str(name): value if isinstance(value, dict) else {}
-                    for name, value in override.items()
-                }
-    return out
-
-
-def attach_override_field_metadata(root: dict[str, Any], override_fields: dict[str, dict[str, Any]]) -> None:
-    devices = root.get("devices")
-    if not isinstance(devices, dict):
-        return
-    for device_name, overrides in override_fields.items():
-        device = devices.get(device_name)
-        if not isinstance(device, dict):
-            continue
-        device["__override_fields"] = list(overrides.keys())
-        pref = get_peripheral_ref(device)
-        fields = pref.get("fields") if isinstance(pref, dict) else None
-        if not isinstance(fields, dict):
-            continue
-        for field_name, override_node in overrides.items():
-            field = fields.get(field_name)
-            if not isinstance(field, dict) or not isinstance(override_node, dict):
-                continue
-            field["__original_kconfig_symbol"] = field.get("kconfig_symbol")
-            if override_node.get("kconfig_symbol"):
-                field["__override_kconfig_symbol"] = override_node["kconfig_symbol"]
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -1316,15 +1256,19 @@ def main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
     files = [Path(p).resolve() for p in args.files]
 
-    if args.from_resolved:
-        if len(files) != 1:
-            print("--from-resolved expects exactly one YAML file.", file=sys.stderr)
-            return 1
-        resolved = yaml.safe_load(files[0].read_text(encoding="utf-8"))
-    else:
-        resolved = load_resolved_from_yaml(files, strict=args.strict)
-
-    result = generate_kconfig(resolved, Path(args.output_dir))
+    try:
+        if args.from_resolved:
+            if len(files) != 1:
+                raise ValueError("--from-resolved expects exactly one YAML file.")
+            resolved = yaml.safe_load(files[0].read_text(encoding="utf-8"))
+            if not isinstance(resolved, dict):
+                raise ValueError(f"Resolved YAML root of {files[0]} must be a mapping object.")
+        else:
+            resolved = load_resolved_from_yaml(files, strict=args.strict)
+        result = generate_kconfig(resolved, Path(args.output_dir))
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        print(f"Kconfig generation failed: {exc}", file=sys.stderr)
+        return 1
 
     print(f"Generated Kconfig files in {Path(args.output_dir).resolve()}")
     print(f"Written: {len(result.files_written)}, unchanged: {len(result.files_unchanged)}")

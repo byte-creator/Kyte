@@ -1,3 +1,7 @@
+# YAML 前置校验规范
+
+[English guide](../yaml-validation.md) · **简体中文**
+
 # 1. 校验阶段定义
 
 | 阶段 | 名称 | 输入 | 目的 |
