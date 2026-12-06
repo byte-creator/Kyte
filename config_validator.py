@@ -31,6 +31,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from mcu_cpu import CpuConfigError, parse_cpu
+
 if __name__ == "__main__":
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -167,6 +169,22 @@ def validate_config(
     expected = build_expected_symbols(report, resolved, symbol_map)
     effective = compute_effective_values(expected, config_values)
 
+    cpu_variables: dict[str, str | bool] = {}
+    try:
+        cpu = parse_cpu(resolved.get("meta"))
+        if cpu is not None:
+            cpu_variables = cpu.cmake_variables()
+    except CpuConfigError as exc:
+        report.error("PostCpuConfigValid", str(exc), yaml_path=exc.yaml_path)
+
+    for symbol in sorted(expected.keys() & cpu_variables.keys()):
+        report.error(
+            "PostCpuExportNameReserved",
+            f"HW_{symbol} is reserved for CPU metadata in hw_config.cmake.",
+            symbol=symbol,
+            yaml_path=expected[symbol].yaml_path,
+        )
+
     check_unknown_symbols(report, config_values, expected)
     check_symbols_and_values(report, expected, config_values, effective)
     check_enum_choices(report, expected, config_values)
@@ -188,7 +206,7 @@ def validate_config(
 
     written: list[Path] = []
     if report.ok() and output_dir is not None:
-        written = write_exports(output_dir, effective, expected)
+        written = write_exports(output_dir, effective, expected, cpu_variables=cpu_variables)
 
     return ValidationResult(report, effective, written)
 
@@ -820,7 +838,13 @@ def find_enable_parent(symbol: str, expected: dict[str, ExpectedSymbol]) -> str 
 # ---------------------------------------------------------------------------
 
 
-def write_exports(output_dir: Path, effective: dict[str, Any], expected: dict[str, ExpectedSymbol]) -> list[Path]:
+def write_exports(
+    output_dir: Path,
+    effective: dict[str, Any],
+    expected: dict[str, ExpectedSymbol],
+    *,
+    cpu_variables: dict[str, str | bool] | None = None,
+) -> list[Path]:
     output_dir.mkdir(parents=True, exist_ok=True)
     json_path = output_dir / "hw_config.json"
     header_path = output_dir / "hw_config.h"
@@ -835,9 +859,11 @@ def write_exports(output_dir: Path, effective: dict[str, Any], expected: dict[st
         for symbol, value in sorted(effective.items())
     }
 
+    cmake_values = effective | cpu_variables if cpu_variables else effective
+    cmake_config = render_cmake(cmake_values)
     json_path.write_text(json.dumps(export_data, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     header_path.write_text(render_c_header(effective, expected), encoding="utf-8", newline="\n")
-    cmake_path.write_text(render_cmake(effective), encoding="utf-8", newline="\n")
+    cmake_path.write_text(cmake_config, encoding="utf-8", newline="\n")
     return [json_path, header_path, cmake_path]
 
 
@@ -878,7 +904,9 @@ def render_cmake(effective: dict[str, Any]) -> str:
             cmake_value = str(value)
         cmake_value = cmake_value.replace("\\", "\\\\").replace('"', '\\"')
         lines.append(f'set(HW_{symbol} "{cmake_value}")')
-    return "\n".join(lines).rstrip() + "\n"
+    firmware_helper = Path(__file__).resolve().parent / "cmake" / "firmware.cmake"
+    lines.extend(("", firmware_helper.read_text(encoding="utf-8").rstrip()))
+    return "\n".join(lines) + "\n"
 
 
 # ---------------------------------------------------------------------------

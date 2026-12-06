@@ -1,0 +1,4 @@
+$type: cpu_preset
+meta:
+  cpu:
+    core: Cortex-M33

@@ -489,3 +489,62 @@ else:
 - `$override` 独立命名空间与有效值合成
 - 多设备共享同一外设时的 override 冲突诊断
 - 完整 JSON 报告输出
+
+# C 和 C++ 接入
+
+先用与 `.config` 同次生成的符号映射和 YAML 运行 `config_validator.py`。下文以 `config_export` 为导出目录。让固件目标的头文件搜索路径包含该目录，再在源文件中引用 `hw_config.h`。CMake 可以通过下面的接入函数设置此路径，其他构建系统可以直接设置编译器的包含目录。 [导出步骤](../../README.zh-CN.md#生成与导出)
+
+```c
+#include "hw_config.h"
+
+unsigned board_gps_baud(void)
+{
+#if HW_BOARD_GPS_MODULE_ENABLE
+    return HW_BOARD_GPS_UART_BAUD_RATE;
+#else
+    return 0;
+#endif
+}
+```
+
+布尔值导出为 `0` 或 `1`，使用 `#if` 判断是否启用。数值和字符串导出为宏，复合值可能拆成多个符号或写成注释。C 和 C++ 均可包含该头文件。头文件提供编译期配置，固件代码、驱动和启动文件由项目提供。
+
+# CMake 接入
+
+MCU YAML 声明 `meta.cpu` 后，`hw_config.cmake` 会导出内核架构、硬件特性和三套工具链各自的编译及链接参数。参数以 CMake 列表导出，可根据 `CMAKE_C_COMPILER_ID` 选择。 [CPU 字段](yaml-format.md#内核与编译目标)
+
+| CMake 编译器 ID | 编译选项 | 链接选项 |
+| --- | --- | --- |
+| `GNU`（Arm GCC） | `HW_CPU_GNU_COMPILE_OPTIONS` | `HW_CPU_GNU_LINK_OPTIONS`，传给 `arm-none-eabi-gcc` |
+| `ARMClang`（Arm Compiler 6） | `HW_CPU_ARMCLANG_COMPILE_OPTIONS` | `HW_CPU_ARMCLANG_LINK_OPTIONS`，传给 `armlink` |
+| `IAR`（EWARM） | `HW_CPU_IAR_COMPILE_OPTIONS` | `HW_CPU_IAR_LINK_OPTIONS`，传给 `ilinkarm` |
+
+在 CMake 配置前，将 `hw_config.cmake` 和同批生成的 `hw_config.h` 放到构建目录的 `config_export` 下，也可通过 `-DKYTE_CONFIG_DIR=/path/to/config_export` 指定其他导出目录。以下示例使用项目提供的交叉编译工具链文件、固件源文件、启动文件和链接脚本。`project()` 的语言列表按项目需要选择。
+
+```cmake
+cmake_minimum_required(VERSION 3.21)
+project(firmware LANGUAGES C CXX ASM)
+
+set(KYTE_CONFIG_DIR "${CMAKE_CURRENT_BINARY_DIR}/config_export" CACHE PATH "Kyte export directory")
+set(BOARD_LINKER_SCRIPT "" CACHE STRING "Board linker configuration")
+include("${KYTE_CONFIG_DIR}/hw_config.cmake")
+
+add_executable(firmware src/main.c src/startup.S)
+kyte_configure_firmware(firmware LINKER_SCRIPT "${BOARD_LINKER_SCRIPT}")
+```
+
+```sh
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-gcc.cmake \
+  -DBOARD_LINKER_SCRIPT=ld/stm32f407.ld
+cmake --build build --verbose
+```
+
+`kyte_configure_firmware()` 会添加生成头文件的包含路径及各语言的 CPU 参数。`LINKER_SCRIPT` 对 Arm GCC 使用 `-T`，对 Arm Compiler 6 使用 `--scatter`，对 IAR 使用 `--config`。按选用的工具链提供板级 `.ld`、`.sct` 或 `.icf` 文件及对应启动源文件。相对路径从调用函数的源码目录解析，Makefile 和 Ninja 构建会在脚本变更时重新链接。
+
+项目可通过 `C_OPTIONS`、`CXX_OPTIONS`、`ASM_OPTIONS` 和 `LINK_OPTIONS` 给这个目标追加选项。GNU 和 Arm Clang 汇编器会使用对应的 CPU 参数。对于 IAR `iasmarm` 等独立汇编器，可通过 `ASM_OPTIONS` 或工具链文件中的 `CMAKE_ASM_FLAGS` 提供适用的选项。库目标可用 `target_include_directories()` 添加同一头文件目录，并用 `target_compile_options()` 应用对应的参数列表。
+
+配置时会打印 C、C++、汇编编译器的路径、ID、版本、全局参数以及函数应用到各语言的选项，同时显示链接驱动、目标链接选项和链接脚本路径。缺少 CPU 配置、脚本未提供或路径无效、独立汇编器缺少已知选项时会警告。用 `cmake --build build --verbose` 查看包含构建类型和传递依赖参数的最终命令。
+
+所有参与链接的对象和库须使用兼容的浮点调用约定。IAR 的 `soft` 和 `softfp` 使用 `--aapcs=std`，`hard` 使用 `--aapcs=vfp`。Cortex-M55 配置为仅整数 MVE 且使用 `softfp` 或 `hard` 时，IAR 参数列表为空，`HW_CPU_IAR_UNSUPPORTED_REASON` 会给出原因。 [Arm Compiler 6 参考手册](https://support.arm.com/documentation/101754/0624) · [IAR EWARM 开发指南](https://updates.iar.com/FileStore/STANDARD/001/003/793/arm/doc/EWARM_DevelopmentGuide.ENU.pdf)
+
+使用具体芯片的启动文件，并用各工具链的链接配置文件指定内存布局。固件可以通过 `HW_CPU_MPU`、`HW_CPU_ICACHE`、`HW_CPU_DCACHE` 选择相应的初始化代码。

@@ -4,6 +4,11 @@ meta:
   mcu_family: "STM32F4"
   mcu_model: "STM32F407VGT6"
   core: "Cortex-M4F"
+  cpu:
+    $extends: "cpu_presets/cortex-m4.yaml#/meta/cpu"
+    fpu: single
+    float_abi: softfp
+    mpu: true
   max_freq_mhz: 168
   version: "1.0.0"
 

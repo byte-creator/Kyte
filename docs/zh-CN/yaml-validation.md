@@ -21,7 +21,7 @@
 | --- | --- | --- | --- | --- | --- |
 | F001 | Raw | YAML 文件 | 文件必须可由 `yaml.safe_load()` 解析为映射对象 | Error | `YAML root of {file} must be a mapping object.` |
 | F002 | Raw | `$type` | 顶层必须存在 `$type` | Error | `Missing required top-level key '$type' in {file}.` |
-| F003 | Raw | `$type` | `$type` 只能为 `peripheral_types`、`board_device_types`、`mcu_peripherals`、`board`、`standalone` | Error | `UnknownFileTypeError: invalid $type '{value}' in {file}.` |
+| F003 | Raw | `$type` | `$type` 只能为 `peripheral_types`、`board_device_types`、`mcu_peripherals`、`cpu_preset`、`board`、`standalone` | Error | `UnknownFileTypeError: invalid $type '{value}' in {file}.` |
 | F004 | Raw | `meta` | 若存在，必须为映射对象 | Error | `Top-level meta in {file} must be a mapping.` |
 | F005 | Raw | `$type: peripheral_types` | 必须包含 `templates`，且 `templates` 必须为映射对象 | Error | `File {file} with $type=peripheral_types must contain mapping key 'templates'.` |
 | F006 | Raw | `$type: board_device_types` | 必须包含 `templates`，且 `templates` 必须为映射对象 | Error | `File {file} with $type=board_device_types must contain mapping key 'templates'.` |
@@ -31,6 +31,7 @@
 | F010 | Raw | 顶层键 | 顶层允许 `$type`、`meta`、`templates`、`peripherals`、`devices` 以及 `_` 前缀锚点辅助键；其他键报警 | Warning | `Unknown top-level key '{key}' in {file}; only schema sections or '_' anchor helpers are expected.` |
 | F011 | Raw | YAML 锚点 | YAML 原生锚点只能在同一文件内使用；跨文件复用必须使用 `$ref` | Error | `YAML anchor '{anchor}' in {file} cannot be resolved across files; use $ref instead.` |
 | F012 | Raw | `_` 前缀辅助键 | 用于锚点复用的顶层辅助键应以 `_` 开头 | Warning | `Top-level reusable fragment '{key}' in {file} should use '_' prefix.` |
+| F013 | Raw / Resolved | `meta.cpu` | CPU 预设必须定义 `meta.cpu`，芯片配置在展开继承后须符合内核能力。多个 MCU 入口的 CPU 配置必须一致。 | Error | 按 YAML 路径报告无效值或配置冲突。 |
 
 ---
 

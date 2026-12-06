@@ -54,6 +54,8 @@ python config_validator.py kconfig_out/.config --map kconfig_out/hw_kconfig_map.
 | `config_export/hw_config.json` | 供脚本和其他工具读取的结构化配置。 |
 | `config_export/hw_config.cmake` | CMake 工程可通过 `include()` 加载的配置。 |
 
+接入固件项目时，可按文档添加 `hw_config.h`、应用生成的编译和链接选项，并查看链接脚本与诊断输出。 [C 和 C++ 接入](docs/zh-CN/config-validation.md#c-和-c-接入) · [CMake 接入](docs/zh-CN/config-validation.md#cmake-接入)
+
 需要交互式配置时，从 `kconfig_out` 启动目标 RTOS 或构建系统提供的 menuconfig，以 `Kconfig` 为入口，将结果保存为 `kconfig_out/.config`，再执行校验命令。
 
 ## 修改硬件描述

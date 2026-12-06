@@ -522,7 +522,7 @@ pins:
 
 ```yaml
 # ── 文件头（必填）──
-$type: <peripheral_types|board_device_types|mcu_peripherals|board>
+$type: <peripheral_types|board_device_types|mcu_peripherals|cpu_preset|board|standalone>
 
 # ── 可选元信息 ──
 meta:
@@ -540,6 +540,32 @@ peripherals:    # mcu_peripherals 文件使用
 devices:        # board 文件使用
   <device_name>: { ... }
 ```
+
+## 内核与编译目标
+
+在 `mcu_peripherals` 或 `standalone` 文件的 `meta.cpu` 中描述具体芯片的内核。每种内核各有一个 `$type: cpu_preset` 的 YAML 文件，预设的内容在 `meta.cpu`。芯片文件可以直接填写 `core`，也可以通过 `$extends` 继承预设，并在同一映射中填写芯片特有的字段。路径相对于芯片 YAML。板级 YAML 通过 `meta.mcu_ref` 引用 MCU 文件时，会沿用展开后的配置。省略 `meta.cpu` 的旧文件仍可使用。 [内核预设](../../cpu_presets)
+
+```yaml
+meta:
+  cpu:
+    $extends: "cpu_presets/cortex-m4.yaml#/meta/cpu"
+    fpu: single
+    float_abi: softfp
+    mpu: true
+```
+
+预设提供内核型号。FPU、MPU、Cache 等可选硬件按芯片手册填写。校验器在展开继承后验证最终配置，并将展开后的 `meta.cpu` 写入 `--dump-resolved` 的输出。
+
+| 字段 | 取值和含义 |
+| --- | --- |
+| `core` | 必填。支持 `Cortex-M0`、`Cortex-M0+`、`Cortex-M1`、`Cortex-M3`、`Cortex-M4`、`Cortex-M7`、`Cortex-M23`、`Cortex-M33`、`Cortex-M35P` 和 `Cortex-M55`。|
+| `fpu` | 默认 `none`。M4、M7、M33、M35P 支持 `single`，M7 和 M55 支持 `double`。`double` 同时支持单精度。|
+| `mpu`, `icache`, `dcache` | 布尔值，按芯片手册填写，默认 `false`。`icache` 和 `dcache` 表示内核 Cache，例如 STM32F407 的 Flash ART 加速器独立于这两个字段。|
+| `dsp` | 布尔值。M4、M7、M55 固定为 `true`。M33 和 M35P 需要按芯片填写，默认 `false`。其余内核固定为 `false`。|
+| `mve` | Cortex-M55 的 Helium 扩展，支持 `none`、`integer` 和 `float`，默认 `none`。`float` 包含整数和浮点向量指令，并要求标量 FPU。|
+| `float_abi` | `soft` 使用软件浮点。`softfp` 使用软浮点调用约定并允许硬件指令，`hard` 使用硬浮点调用约定。有 FPU 或 MVE 时默认 `softfp`，其余默认 `soft`。GNU Arm 在 `soft` 下也会禁用 MVE 代码生成。|
+
+校验器会拒绝内核无法实现的功能组合，例如 M0 上启用 FPU、M33 上启用内核 Cache。两个 MCU 入口声明的内核配置有冲突时，校验会失败。架构名称和 Arm GCC、Arm Compiler 6、IAR EWARM 的编译及链接参数由 Kyte 根据这些字段派生。 [CMake 接入](config-validation.md#cmake-接入) · [Arm 内核对比](https://documentation-service.arm.com/static/6267de1c7e121f01fd22d677)
 
 ## 单文件组织规范（小型项目）
 

@@ -12,6 +12,7 @@ import io
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,88 @@ def run_generator(path: Path, out_dir: Path, *extra: str) -> subprocess.Complete
         encoding="utf-8",
         timeout=120,
     )
+
+
+class TestCpuPresets(unittest.TestCase):
+    def test_each_cortex_m_core_has_a_reusable_preset(self) -> None:
+        from mcu_cpu import CORTEX_M_PROFILES
+        from yaml_validator import HardwareYamlValidator
+
+        with tempfile.TemporaryDirectory() as directory:
+            chip = Path(directory).resolve() / "chip.yaml"
+            shutil.copytree(REPO_ROOT / "cpu_presets", chip.parent / "cpu_presets")
+            for core in CORTEX_M_PROFILES:
+                with self.subTest(core=core):
+                    name = core.lower().replace("+", "plus")
+                    chip.write_text(
+                        "$type: mcu_peripherals\n"
+                        "meta:\n  cpu:\n"
+                        f'    $extends: "cpu_presets/{name}.yaml#/meta/cpu"\n'
+                        "peripherals: {}\n",
+                        encoding="utf-8",
+                    )
+                    validator = HardwareYamlValidator([chip], strict=True)
+                    report = validator.validate()
+                    self.assertEqual(report.diagnostics, [])
+                    cpu = validator.resolved_roots[str(chip)]["meta"]["cpu"]
+                    self.assertEqual(cpu, {"core": core})
+
+    def test_local_cpu_overrides_are_validated_after_inheritance(self) -> None:
+        from yaml_validator import HardwareYamlValidator, merge_resolved_roots
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            preset = root / "preset.yaml"
+            preset.write_text("$type: cpu_preset\nmeta:\n  cpu: {core: Cortex-M4, fpu: single}\n", encoding="utf-8")
+            chip = root / "chip.yaml"
+            inherited = (
+                "$type: mcu_peripherals\nperipherals: {}\n"
+                "meta:\n  cpu:\n    $extends: 'preset.yaml#/meta/cpu'\n"
+            )
+            chip.write_text(inherited + "    fpu: none\n", encoding="utf-8")
+            validator = HardwareYamlValidator([chip, preset], strict=True)
+            self.assertEqual(validator.validate().diagnostics, [])
+            cpu = merge_resolved_roots(validator.resolved_roots)["meta"]["cpu"]
+            self.assertEqual(cpu, {"core": "Cortex-M4", "fpu": "none"})
+
+            chip.write_text(inherited + "    fpu: double\n", encoding="utf-8")
+            report = HardwareYamlValidator([chip], strict=True).validate()
+            self.assertEqual([(error.code, error.path) for error in report.errors], [("F013", "/meta/cpu/fpu")])
+
+
+class TestCpuToolchainOptions(unittest.TestCase):
+    def test_cortex_m55_mve_linker_variants_and_iar_limit(self) -> None:
+        from mcu_cpu import parse_cpu
+
+        for fpu, mve, armlink_suffix, iar_suffix in (
+            ("none", "none", ".no_mve.no_fp", ".no_mve"),
+            ("none", "integer", ".no_fp", None),
+            ("double", "none", ".no_mve", ".no_mve"),
+            ("double", "integer", ".no_mvefp", None),
+            ("double", "float", "", ""),
+        ):
+            with self.subTest(fpu=fpu, mve=mve):
+                flags = parse_cpu({"cpu": {"core": "Cortex-M55", "fpu": fpu, "mve": mve}}).cmake_variables()
+                self.assertEqual(flags["CPU_ARMCLANG_LINK_OPTIONS"], f"--cpu=Cortex-M55{armlink_suffix}")
+                if iar_suffix is None:
+                    self.assertEqual(flags["CPU_IAR_COMPILE_OPTIONS"], "")
+                    self.assertEqual(flags["CPU_IAR_LINK_OPTIONS"], "")
+                    self.assertIn("integer-only", flags["CPU_IAR_UNSUPPORTED_REASON"])
+                else:
+                    self.assertTrue(flags["CPU_IAR_LINK_OPTIONS"].startswith(f"--cpu=Cortex-M55{iar_suffix};"))
+                    self.assertEqual(flags["CPU_IAR_UNSUPPORTED_REASON"], "")
+
+    def test_iar_distinguishes_fpu_instructions_from_float_calling_convention(self) -> None:
+        from mcu_cpu import parse_cpu
+
+        for abi, fpu, aapcs in (("soft", "none", "std"), ("softfp", "FPv5_SP", "std"), ("hard", "FPv5_SP", "vfp")):
+            with self.subTest(abi=abi):
+                flags = parse_cpu({"cpu": {"core": "Cortex-M7", "fpu": "single", "float_abi": abi}}).cmake_variables()
+                target = f"--cpu=Cortex-M7;--fpu={fpu}"
+                self.assertEqual(flags["CPU_IAR_COMPILE_OPTIONS"], f"{target};--aapcs={aapcs}")
+                self.assertEqual(flags["CPU_IAR_LINK_OPTIONS"], target)
+                armlink_cpu = "Cortex-M7.no_fp" if abi == "soft" else "Cortex-M7.fp.sp"
+                self.assertEqual(flags["CPU_ARMCLANG_LINK_OPTIONS"], f"--cpu={armlink_cpu}")
 
 
 class TestPortableInputAndOutputPaths(unittest.TestCase):
@@ -282,6 +365,20 @@ devices:
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual({path.name for path in export.iterdir()}, {"hw_config.h", "hw_config.json", "hw_config.cmake"})
+            cmake = (export / "hw_config.cmake").read_text(encoding="utf-8")
+            self.assertIn('set(HW_CPU_ARCH "armv7e-m")', cmake)
+            self.assertIn('set(HW_CPU_MPU "ON")', cmake)
+            self.assertIn('set(HW_CPU_ICACHE "OFF")', cmake)
+            options = "-mcpu=cortex-m4;-mthumb;-mfpu=fpv4-sp-d16;-mfloat-abi=softfp"
+            self.assertIn(f'set(HW_CPU_GNU_COMPILE_OPTIONS "{options}")', cmake)
+            self.assertIn(f'set(HW_CPU_GNU_LINK_OPTIONS "{options}")', cmake)
+            self.assertIn(f'set(HW_CPU_ARMCLANG_COMPILE_OPTIONS "--target=arm-arm-none-eabi;{options}")', cmake)
+            self.assertIn('set(HW_CPU_ARMCLANG_LINK_OPTIONS "--cpu=Cortex-M4")', cmake)
+            iar_target = "--cpu=Cortex-M4;--fpu=VFPv4_sp"
+            self.assertIn(f'set(HW_CPU_IAR_COMPILE_OPTIONS "{iar_target};--aapcs=std")', cmake)
+            self.assertIn(f'set(HW_CPU_IAR_LINK_OPTIONS "{iar_target}")', cmake)
+            self.assertIn('set(HW_CPU_IAR_UNSUPPORTED_REASON "")', cmake)
+            self.assertIn("function(kyte_configure_firmware target)", cmake)
             for path in export.iterdir():
                 with self.subTest(file=path.name):
                     self.assertNotIn(b"\r\n", path.read_bytes())

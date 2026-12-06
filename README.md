@@ -54,6 +54,8 @@ With the example defaults, the last command prints `Validation finished: 0 fatal
 | `config_export/hw_config.json` | Structured configuration for scripts and other tools. |
 | `config_export/hw_config.cmake` | Configuration that a CMake project can load with `include()`. |
 
+See how to include `hw_config.h`, apply the generated options to a firmware target, and check the linker script and build diagnostics. [C and C++ integration](docs/config-validation.md#using-the-c-header) · [CMake integration](docs/config-validation.md#cmake-usage)
+
 To configure the board interactively, launch the menuconfig frontend provided by your RTOS or build system from `kconfig_out`. Open `Kconfig`, save the result as `kconfig_out/.config`, and run the validation command above from the repository root.
 
 ## Edit the hardware description

@@ -13,10 +13,26 @@ Every hardware YAML file declares a `$type`. The type determines which top-level
 | `peripheral_types` | `templates` for MCU peripherals |
 | `board_device_types` | `templates` for board devices |
 | `mcu_peripherals` | `peripherals` for a particular MCU |
+| `cpu_preset` | `meta.cpu` for a reusable CPU configuration |
 | `board` | `devices` for a particular board |
 | `standalone` | `templates`, `peripherals`, and `devices` in one file |
 
 A board can use `meta.mcu_ref` to load its MCU file automatically. The generator groups peripheral instances by `meta.kind`. See the sample board and MCU definitions. [Board YAML](../boards.yaml) · [MCU YAML](../stm32f407.yaml)
+
+## CPU target
+
+An `mcu_peripherals` or `standalone` file can describe its CPU in `meta.cpu`. A board inherits this configuration through `meta.mcu_ref`. Kyte ships one preset per supported core: Cortex-M0, M0+, M1, M3, M4, M7, M23, M33, M35P, and M55. Use `$extends` to load the preset's `/meta/cpu` mapping and set chip-specific fields in the MCU file. The path is relative to the MCU file. You can also write `core: Cortex-M4` directly. [Preset files](../cpu_presets)
+
+```yaml
+meta:
+  cpu:
+    $extends: "cpu_presets/cortex-m4.yaml#/meta/cpu"
+    fpu: single
+    mpu: true
+    float_abi: softfp
+```
+
+Set `fpu` to `none`, `single`, or `double` according to the chip, and set `mpu`, `icache`, and `dcache` to describe the hardware present. Cortex-M33 and Cortex-M35P also support optional `dsp`. Cortex-M55 supports `mve: integer` or `mve: float`. Kyte validates these combinations against the core, derives the architecture, and exports options for Arm GCC, Arm Compiler 6, and IAR EWARM. The floating-point ABI defaults to `softfp` when FPU or MVE is present and to `soft` otherwise. Set `float_abi` explicitly to match any prebuilt libraries. [STM32F407 example](../stm32f407.yaml) · [Full field reference](zh-CN/yaml-format.md#内核与编译目标) · [CMake usage](config-validation.md#cmake-usage)
 
 ## Fields and resources
 

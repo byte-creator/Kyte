@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import Any, Iterable
 
+from mcu_cpu import CpuConfig, CpuConfigError, parse_cpu
+
 if __name__ == "__main__":
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -74,6 +76,7 @@ ALLOWED_FILE_TYPES = {
     "peripheral_types",
     "board_device_types",
     "mcu_peripherals",
+    "cpu_preset",
     "board",
     "standalone",
 }
@@ -356,10 +359,20 @@ class HardwareYamlValidator:
             self.cache.load(file)
         self._validate_raw_all_reachable()
         self._validate_link_graphs()
+        first_cpu: tuple[Path, CpuConfig] | None = None
         for file in self.entry_files:
             root = self._resolve_file(file)
             self.resolved_roots[str(file)] = root
             self._validate_resolved_file(file, root)
+            if not isinstance(root, dict):
+                continue
+            cpu = self._validate_resolved_cpu(file, root)
+            if cpu is None or root.get("$type") == "cpu_preset":
+                continue
+            if first_cpu is None:
+                first_cpu = (file, cpu)
+            elif cpu != first_cpu[1]:
+                self.report.error("F013", f"CPU configuration conflicts with {first_cpu[0]}.", file, "/meta/cpu")
         return self.report
 
     def _validate_raw_all_reachable(self) -> None:
@@ -399,8 +412,20 @@ class HardwareYamlValidator:
                 file,
                 "/$type",
             )
-        if "meta" in root and not is_mapping(root["meta"]):
+        meta = root.get("meta")
+        if "meta" in root and not is_mapping(meta):
             self.report.error("F004", f"Top-level meta in {file} must be a mapping.", file, "/meta")
+        elif isinstance(meta, dict) and "cpu" in meta:
+            if ftype not in {"mcu_peripherals", "standalone", "cpu_preset"}:
+                self.report.error("F013", "meta.cpu is only valid in MCU, standalone or CPU preset YAML files.",
+                                  file, "/meta/cpu")
+            cpu = meta["cpu"]
+            if not is_mapping(cpu):
+                self.report.error("F013", "meta.cpu must be a mapping.", file, "/meta/cpu")
+            elif "$extends" in cpu:
+                self._validate_ref_like(file, cpu["$extends"], "/meta/cpu", "$extends")
+        elif ftype == "cpu_preset":
+            self.report.error("F013", "CPU preset files must define meta.cpu.", file, "/meta/cpu")
 
         required = {
             "peripheral_types": ("templates", "F005"),
@@ -1327,6 +1352,17 @@ class HardwareYamlValidator:
                                   file, override_path)
         return target
 
+    def _validate_resolved_cpu(self, file: Path, root: dict[str, Any]) -> CpuConfig | None:
+        meta = root.get("meta")
+        cpu = meta.get("cpu") if is_mapping(meta) else None
+        if not is_mapping(cpu) or cpu.keys() & EXPANSION_MARKERS:
+            return None
+        try:
+            return parse_cpu(meta)
+        except CpuConfigError as exc:
+            self.report.error("F013", str(exc), file, exc.yaml_path)
+            return None
+
     def _validate_resolved_file(self, file: Path, root: Any) -> None:
         if not isinstance(root, dict):
             return
@@ -1763,7 +1799,7 @@ def merge_resolved_roots(roots: dict[str, Any]) -> dict[str, Any]:
         return next(iter(roots.values()))
     merged: dict[str, Any] = {"meta": {}, "peripherals": {}, "devices": {}, "templates": {}}
     for root in roots.values():
-        if not isinstance(root, dict):
+        if not isinstance(root, dict) or root.get("$type") == "cpu_preset":
             continue
         if isinstance(root.get("meta"), dict):
             merged["meta"].update(root["meta"])
